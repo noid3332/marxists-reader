@@ -1,0 +1,162 @@
+/* ---------- Theme tokens (always active, so the toolbar stays styled when the layer is off) ---------- */
+html[data-miar-theme] {
+  --miar-bg: #fcfcfa;
+  --miar-fg: #1c1c1a;
+  --miar-muted: #6a6a64;
+  --miar-link: #9b1c1c;
+  --miar-rule: #e3e1da;
+  --miar-panel: #ffffff;
+  --miar-serif: "Iowan Old Style", "Charter", "Source Serif 4", "Source Serif Pro", Georgia, serif;
+}
+html[data-miar-theme="sepia"] {
+  --miar-bg: #f6efe2;
+  --miar-fg: #3b3127;
+  --miar-muted: #7d6e5c;
+  --miar-link: #8a2b12;
+  --miar-rule: #e2d6c1;
+  --miar-panel: #fbf6ec;
+}
+html[data-miar-theme="dark"] {
+  --miar-bg: #161615;
+  --miar-fg: #e4e2dc;
+  --miar-muted: #9a978f;
+  --miar-link: #f08a7a;
+  --miar-rule: #34332f;
+  --miar-panel: #22211f;
+  color-scheme: dark;
+}
+/* Hide the page for the moment between load and the article check, so nothing flashes. */
+html.miar-pending body {
+  visibility: hidden !important;
+}
+
+/* ---------- Reading layout (only while the layer is on) ---------- */
+html.miar {
+  background: var(--miar-bg) !important;
+}
+
+html.miar body {
+  background: var(--miar-bg) !important;
+  color: var(--miar-fg) !important;
+  font-family: var(--miar-serif) !important;
+  font-size: var(--miar-size, 19px) !important;
+  line-height: 1.6 !important;
+  max-width: var(--miar-width, 780px) !important; /* fixed px, so text size doesn't change the width */
+  margin: 0 auto !important;
+  padding: 3rem max(1.25rem, 3vw) 7rem !important;
+  text-rendering: optimizeLegibility;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+}
+
+/* Right-to-left pages (Arabic, Farsi) whose direction came from MIA's own stylesheet,
+   which is switched off while the reader is on. reader.js detects it and sets the attribute. */
+html.miar[data-miar-dir="rtl"] body {
+  direction: rtl !important;
+  unicode-bidi: isolate;
+}
+
+/* Flatten legacy colours, fonts and backgrounds on content elements. */
+html.miar body :is(p, li, dd, dt, table, tbody, tr, td, th, blockquote, span, font, div, center, h1, h2, h3, h4, h5, h6) {
+  color: inherit !important;
+  background: transparent !important;
+  font-family: inherit !important;
+}
+
+/* Layout tables and boxes keep their structure, but old coloured frames and rules become neutral. */
+html.miar body :is(table, td, th, div) {
+  border-color: var(--miar-rule) !important;
+}
+
+/* Fixed sizes (pt/px in stylesheets, inline styles, <font size>) would ignore the A−/A+ setting.
+   Reset text elements to follow the body size; headings and small text get their own rules below. */
+html.miar body :is(p, li, dd, dt, td, th, blockquote, span, font, div, center, a, i, em, b, strong) {
+  font-size: 1em !important;
+}
+
+html.miar body :is(h1, h2, h3, h4, h5, h6) {
+  line-height: 1.25 !important;
+  font-weight: 600 !important;
+  text-align: start !important;
+  margin: 2.2em 0 0.6em !important;
+  text-wrap: balance;
+}
+html.miar body h1 { font-size: 2em !important; margin-top: 0.5em !important; }
+html.miar body h2 { font-size: 1.5em !important; }
+html.miar body h3 { font-size: 1.25em !important; }
+html.miar body :is(h4, h5, h6) { font-size: 1.05em !important; }
+
+html.miar body p {
+  margin: 0 0 1em !important;
+  text-align: start !important;
+  text-indent: 0 !important;
+}
+
+html.miar body a { color: var(--miar-link) !important; text-underline-offset: 0.15em; text-decoration-thickness: 1px; }
+html.miar body a:visited { color: var(--miar-link) !important; opacity: 0.85; }
+
+/* Quotes and indented blocks. MIA's class names vary by section; unknown ones are harmless. */
+html.miar body :is(blockquote, .quoteb, .indentb, .quote) {
+  margin: 1.4em 0 !important;
+  padding: 0 0 0 1.1em !important;
+  border-left: 3px solid var(--miar-rule) !important;
+  font-size: 0.95em !important;
+}
+
+/* Source and editorial metadata. */
+html.miar body :is(.information, .info, .updat, .footer, .note) {
+  color: var(--miar-muted) !important;
+  font-size: 0.82em !important;
+  line-height: 1.5 !important;
+}
+
+html.miar body hr {
+  border: 0 !important;
+  border-top: 1px solid var(--miar-rule) !important;
+  margin: 2.5em 0 !important;
+  height: 0 !important;
+}
+
+html.miar body :is(img, video, svg) { max-width: 100% !important; height: auto !important; }
+html.miar body table { max-width: 100% !important; width: auto !important; border-collapse: collapse; font-size: 0.9em; }
+html.miar body :is(td, th) { padding: 0.3em 0.6em !important; border-color: var(--miar-rule) !important; white-space: normal !important; overflow-wrap: anywhere; }
+/* Old layout tables often force fixed pixel widths or no-wrap cells; let them shrink to the column. */
+html.miar body :is(table, td, th, col) { min-width: 0 !important; }
+html.miar body td[width], html.miar body th[width] { width: auto !important; }
+html.miar body :is(pre, code, tt) { font-family: ui-monospace, "SF Mono", Menlo, monospace !important; font-size: 0.85em !important; }
+html.miar body pre { white-space: pre-wrap !important; }
+
+/* Legacy markup tidied by reader.js: whole passages in bold, and bordered tables used for page layout. */
+html.miar body .miar-unbold { font-weight: inherit !important; }
+html.miar body table.miar-layout,
+html.miar body table.miar-layout > tbody > tr > :is(td, th),
+html.miar body table.miar-layout > tr > :is(td, th) {
+  border: 0 !important;
+  padding: 0 !important;
+  width: auto !important;
+}
+html.miar body table.miar-layout { display: block; border-spacing: 0 !important; }
+
+/* Footnote markers detected by reader.js */
+html.miar body a.miar-ref {
+  font-size: 0.8em !important;
+  font-weight: 600 !important;
+  opacity: 1 !important;
+  vertical-align: super;
+  line-height: 0;
+  text-decoration: none !important;
+  padding: 0 0.1em;
+  cursor: pointer;
+}
+
+/* "You were here" flash after toggling or changing width. Works with the reader on or off,
+   so it is not scoped to html.miar. Amber reads on light, sepia and dark backgrounds. */
+::highlight(miar-place-1) { background-color: rgb(255 196 0 / 0.42); }
+::highlight(miar-place-2) { background-color: rgb(255 196 0 / 0.28); }
+::highlight(miar-place-3) { background-color: rgb(255 196 0 / 0.16); }
+::highlight(miar-place-4) { background-color: rgb(255 196 0 / 0.07); }
+
+@media print {
+  #miar-host { display: none !important; }
+  html.miar body { max-width: none !important; padding: 0 !important; font-size: 11pt !important; }
+}

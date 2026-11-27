@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "MIA Reader",
+  "version": "0.9.0",
+  "description": "A reading layer for marxists.org: typography, themes, footnote popovers, contents panel.",
+  "permissions": ["storage"],
+  "content_scripts": [
+    {
+      "matches": ["*://*.marxists.org/*"],
+      "css": ["reader.css"],
+      "js": ["reader.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "mia-reader@local",
+      "strict_min_version": "109.0"
+    }
+  }
+}
