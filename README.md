@@ -14,7 +14,7 @@ own browser, and you can switch back to the original page at any time.
 - A contents panel built from the page's sections
 - Keeps your place when you switch the reader on or off, and briefly highlights the sentence you were reading
 - Works with right-to-left languages (Arabic, Farsi) and Chinese, Japanese and Korean text
-- Only turns on for texts, not for index and library pages
+- Only turns on for texts. On index and library pages a small pill shows it's waiting for a text, with an option to use the reader on that page anyway
 - Keyboard shortcut: Alt+R (Option+R on Mac) switches the reader on and off
 
 ## Install
@@ -28,6 +28,10 @@ The extension isn't in the browser stores yet. To try it:
 
 The extension runs only on marxists.org, sends nothing anywhere, and stores only your reading
 settings (text size, width, theme) in your browser.
+
+## Privacy policy
+
+See [PRIVACY.md](PRIVACY.md).
 
 ## License
 

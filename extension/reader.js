@@ -70,8 +70,16 @@
 
   function init() {
     if (!document.body || document.getElementById("miar-host")) return;
-    if (!isArticle()) return; // library and index pages stay untouched
+    // Library and index pages stay untouched, apart from a small standby pill.
+    if (!isArticle()) {
+      buildStandby();
+      return;
+    }
+    startReader();
+  }
 
+  function startReader() {
+    document.getElementById("miar-standby")?.remove();
     sheets = pageStyleSheets();
     detectDirection();
     tidyLegacyMarkup();
@@ -606,6 +614,92 @@
       ui.progress.style.transform = `scaleX(${max > 0 ? Math.min(1, window.scrollY / max) : 0})`;
     });
   }
+
+  /* ---------- Standby pill on library and index pages ---------- */
+
+  // Shows the reader is installed and waiting for a text. Clicking explains, and offers to use the
+  // reader on this page anyway, for pages the detector gets wrong. Alt+R does the same.
+  function buildStandby() {
+    const host = document.createElement("div");
+    host.id = "miar-standby";
+    host.dataset.theme = effectiveTheme();
+    const shadow = host.attachShadow({ mode: "open" });
+    shadow.innerHTML = `
+      <style>${STANDBY_CSS}</style>
+      <div class="panel" hidden>
+        <p>The reader turns on by itself when you open a text. This page looks like an index or a list of links.</p>
+        <button type="button" class="use">Use reader on this page</button>
+      </div>
+      <button type="button" class="pill" aria-expanded="false" title="Reader is waiting for a text">
+        <span class="dot" aria-hidden="true"></span><span>Reader</span><span class="hint">waiting for a text</span>
+      </button>`;
+    const pill = shadow.querySelector(".pill");
+    const panel = shadow.querySelector(".panel");
+    const toggle = (open) => {
+      panel.hidden = !open;
+      pill.setAttribute("aria-expanded", String(open));
+    };
+    pill.addEventListener("click", () => toggle(panel.hidden));
+    shadow.querySelector(".use").addEventListener("click", forceReader);
+    document.addEventListener("click", (e) => { if (!e.composedPath().includes(host)) toggle(false); });
+    document.addEventListener("keydown", onStandbyKey);
+    darkQuery.addEventListener("change", () => { if (!settings.theme) host.dataset.theme = effectiveTheme(); });
+    document.body.append(host);
+  }
+
+  function onStandbyKey(e) {
+    if (e.key === "Escape") document.getElementById("miar-standby")?.shadowRoot.querySelector(".panel")?.setAttribute("hidden", "");
+    if (e.code === "KeyR" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !isEditable(e.composedPath()[0])) {
+      e.preventDefault();
+      forceReader();
+    }
+  }
+
+  // Turn the reader on for this page only; the automatic detection stays as it is for other pages.
+  function forceReader() {
+    document.removeEventListener("keydown", onStandbyKey);
+    settings.enabled = true;
+    startReader();
+  }
+
+  const STANDBY_CSS = `
+    :host { all: initial; direction: ltr;
+      --bg: #ffffff; --fg: #1c1c1a; --muted: #6a6a64; --rule: #e3e1da; --accent: #9b1c1c; }
+    :host([data-theme="sepia"]) { --bg: #fbf6ec; --fg: #3b3127; --muted: #7d6e5c; --rule: #e2d6c1; --accent: #8a2b12; }
+    :host([data-theme="dark"]) { --bg: #22211f; --fg: #e4e2dc; --muted: #9a978f; --rule: #34332f; --accent: #f08a7a; }
+    [hidden] { display: none !important; }
+    .pill, .panel {
+      position: fixed; right: 16px; z-index: 2147483647; box-sizing: border-box;
+      background: var(--bg); color: var(--fg); border: 1px solid var(--rule);
+      box-shadow: 0 4px 18px rgb(0 0 0 / 0.12); font: 13px/1.4 system-ui, -apple-system, sans-serif;
+    }
+    .pill {
+      all: unset; position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; box-sizing: border-box;
+      display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 13px 0 11px;
+      background: var(--bg); color: var(--fg); border: 1px solid var(--rule); border-radius: 999px;
+      box-shadow: 0 4px 18px rgb(0 0 0 / 0.12); font: 13px/1 system-ui, -apple-system, sans-serif; cursor: pointer;
+    }
+    .pill:hover, .pill:focus-visible { border-color: var(--muted); }
+    .hint { color: var(--muted); }
+    .dot {
+      width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box;
+      border: 1.5px solid var(--muted); animation: waiting 2.4s ease-in-out infinite;
+    }
+    @keyframes waiting { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+    .panel {
+      bottom: 60px; width: min(17rem, calc(100vw - 32px)); padding: 12px 14px; border-radius: 12px;
+      animation: rise 0.14s ease-out;
+    }
+    .panel p { margin: 0 0 10px; color: var(--muted); }
+    .use {
+      all: unset; cursor: pointer; display: inline-block; padding: 7px 11px; border-radius: 999px;
+      background: var(--accent); color: var(--bg); font: 600 12px/1 system-ui, -apple-system, sans-serif;
+    }
+    .use:hover, .use:focus-visible { filter: brightness(1.08); }
+    @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+    @media print { .pill, .panel { display: none !important; } }
+  `;
 
   /* ---------- UI (inside a shadow root so page CSS can't touch it) ---------- */
 

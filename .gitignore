@@ -166,3 +166,6 @@ tests/
 TESTING.md
 package.json
 package-lock.json
+
+# Store upload packages
+*.zip
