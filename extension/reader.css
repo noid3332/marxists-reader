@@ -98,9 +98,19 @@ html.miar body a:visited { color: var(--miar-link) !important; opacity: 0.85; }
 /* Quotes and indented blocks. MIA's class names vary by section; unknown ones are harmless. */
 html.miar body :is(blockquote, .quoteb, .indentb, .quote) {
   margin: 1.4em 0 !important;
-  padding: 0 0 0 1.1em !important;
-  border-left: 3px solid var(--miar-rule) !important;
+  padding: 0 !important;
+  padding-inline-start: 1.1em !important; /* the reading side: right on Arabic and Farsi pages */
+  border: 0 !important;
+  border-inline-start: 3px solid var(--miar-rule) !important;
   font-size: 0.95em !important;
+}
+
+/* Old pages sometimes wrap the whole text in a quote just to indent it. reader.js marks those. */
+html.miar body :is(blockquote, div, p).miar-unquote {
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  font-size: 1em !important;
 }
 
 /* Source and editorial metadata. */

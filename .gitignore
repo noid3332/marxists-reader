@@ -169,3 +169,6 @@ package-lock.json
 
 # Store upload packages
 *.zip
+
+# Store listing images (uploaded in the dashboard, not part of the extension)
+store-assets/

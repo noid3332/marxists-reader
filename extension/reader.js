@@ -199,10 +199,19 @@
     if (getComputedStyle(sample).direction === "rtl") root.dataset.miarDir = "rtl";
   }
 
+  // The page's own <link rel="stylesheet"> and <style> elements. Most MIA pages have no scripts, so the
+  // page can be ready before its CSS file arrives; a stylesheet still loading is switched to the right
+  // state the moment it lands. Disabling a <style> sheet also disables the files it @imports.
   function pageStyleSheets() {
-    // Every sheet the page itself loaded, including @imports inside <style>.
-    // Content-script CSS isn't listed here, but skip extension URLs to be safe.
-    return [...document.styleSheets].filter((s) => !/^(moz|chrome|safari-web)-extension:/.test(s.href || ""));
+    const els = [...document.querySelectorAll('link[rel~="stylesheet" i], style')];
+    for (const el of els) {
+      if (el.tagName === "LINK") el.addEventListener("load", () => setSheet(el), { once: true });
+    }
+    return els;
+  }
+
+  function setSheet(el) {
+    if (el.sheet) el.sheet.disabled = settings.enabled;
   }
 
   function apply() {
@@ -212,7 +221,7 @@
     root.dataset.miarTheme = theme;
     root.style.setProperty("--miar-size", settings.size + "px");
     root.style.setProperty("--miar-width", width.px ? width.px + "px" : "none");
-    sheets.forEach((s) => { s.disabled = settings.enabled; });
+    sheets.forEach(setSheet);
 
     if (!ui) return;
     ui.bar.classList.toggle("off", !settings.enabled);
@@ -589,6 +598,10 @@
     for (const t of document.body.querySelectorAll("table")) {
       if (textWeight(t.textContent) > 800 && !t.closest(".miar-layout")) t.classList.add("miar-layout");
     }
+    const total = textWeight(document.body.textContent);
+    for (const q of document.body.querySelectorAll("blockquote, .quoteb, .indentb, .quote")) {
+      if (textWeight(q.textContent) > total * 0.5) q.classList.add("miar-unquote");
+    }
   }
 
   // True when `b` is the next element after `a`, ignoring rules and empty anchors in between.
@@ -733,7 +746,7 @@
             </div>
             <span class="divider" aria-hidden="true"></span>
             <div class="width">
-              <button type="button" data-act="width" aria-haspopup="true" aria-expanded="false" title="Page width" aria-label="Page width">↔</button>
+              <button type="button" data-act="width" aria-haspopup="true" aria-expanded="false" title="Page width" aria-label="Page width"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8h13M4.5 5 1.5 8l3 3M11.5 5l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
               <div class="menu" role="menu" aria-label="Page width">
                 <div class="panel menu-panel">
                   <div class="menu-title">Page width</div>
@@ -747,7 +760,7 @@
               </div>
             </div>
             <button type="button" data-act="theme" title="Change theme"></button>
-            <button type="button" data-act="toc" aria-expanded="false" title="Contents" aria-label="Contents">☰</button>
+            <button type="button" data-act="toc" aria-expanded="false" title="Contents" aria-label="Contents"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
             <span class="divider" aria-hidden="true"></span>
           </div>
           <button type="button" class="switch" role="switch" aria-checked="true" data-act="toggle" title="Reader on or off (${SHORTCUT_LABEL})" aria-keyshortcuts="Alt+R">
