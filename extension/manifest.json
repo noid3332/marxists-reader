@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Marxists Reader",
+  "name": "Marxists Internet Archive Reader",
   "version": "0.10.0",
   "description": "Unofficial reading layer for marxists.org: clean typography, themes, adjustable width, footnote popovers and a contents panel.",
   "icons": {
