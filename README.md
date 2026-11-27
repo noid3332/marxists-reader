@@ -1,10 +1,14 @@
 # Marxists Internet Archive (MIA) Reader Extension
 
-An unofficial browser extension that adds a reading layer to the
+An unofficial browser extension that adds a convenient reading layer to the
 [Marxists Internet Archive](https://www.marxists.org). It isn't affiliated with the archive.
 
 The archive's pages stay as they are. The extension only changes how they're displayed in your
 own browser, and you can switch back to the original page at any time.
+
+My hope is to make it more convenient for everyone to read the MIA and thus promote educating ourselves together. Have fun reading!
+
+-November
 
 ## Features
 
