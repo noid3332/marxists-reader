@@ -51,8 +51,10 @@ html.miar body {
   margin: 0 auto !important;
   padding: 3rem max(1.25rem, 3vw) 7rem !important;
   text-rendering: optimizeLegibility;
-  hyphens: auto;
-  -webkit-hyphens: auto;
+  /* No automatic hyphenation: with left-aligned text it splits words without evening out any spacing.
+     Soft hyphens already in the page still apply. */
+  hyphens: manual;
+  -webkit-hyphens: manual;
 }
 
 /* Right-to-left pages (Arabic, Farsi) whose direction came from MIA's own stylesheet,
