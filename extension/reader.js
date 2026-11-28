@@ -25,8 +25,15 @@
   // Highlight steps for the "you were here" flash, strongest first (styled in reader.css).
   const PLACE_STEPS = ["miar-place-1", "miar-place-2", "miar-place-3", "miar-place-4"];
 
+  // Saved highlights: drawn with the Highlight API (styled in reader.css), so the page's own markup is never changed.
+  const MARK = "miar-mark";
+  const CAN_MARK = !!(window.CSS?.highlights && typeof Highlight === "function");
+  const MARK_CONTEXT = 32; // characters kept on each side, to find the passage again if the page changes
+  const SKIP_TEXT = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TEXTAREA)$/;
+
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
   const SHORTCUT_LABEL = isMac ? "⌥R" : "Alt+R";
+  const MARK_SHORTCUT = isMac ? "⌥M" : "Alt+M";
   const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
   let settings = { ...DEFAULTS };
   let sheets = [];
@@ -86,11 +93,14 @@
     markFootnotes();
     ui = buildUi(collectContents());
     apply();
+    jumpToOwnAnchor();
+    if (CAN_MARK) startMarks();
+    startPlace();
 
     document.addEventListener("click", onClick);
     document.addEventListener("keydown", onKey);
     window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", hidePop);
+    window.addEventListener("resize", () => { hidePop(); hideMarkMenu(); });
     darkQuery.addEventListener("change", () => { if (!settings.theme) apply(); });
     onScroll();
   }
@@ -99,6 +109,15 @@
     if (e.key === "Escape") {
       hidePop();
       closeMenus();
+      hideMarkMenu();
+      hideResume();
+      return;
+    }
+    // Alt+M (Option+M on Mac): highlight the selected text, or remove the highlight it sits in.
+    if (CAN_MARK && settings.enabled && e.code === "KeyM" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !isEditable(e.composedPath()[0])) {
+      e.preventDefault();
+      const state = selectionState() || (markState?.source === "click" ? markState : null);
+      if (state) actOnMark(state);
       return;
     }
     // Alt+R (Option+R on Mac). e.code is the physical key, so it works on any layout,
@@ -243,6 +262,10 @@
       hidePop();
       closeMenus();
     }
+    if (!settings.enabled) {
+      hideMarkMenu();
+      hideResume();
+    }
   }
 
   /* ---------- Keeping your place across layout changes ---------- */
@@ -250,6 +273,7 @@
   // Change a setting that reflows the text, then scroll so the word you were reading stays put.
   function relayout(change, { highlight = false } = {}) {
     const anchor = captureAnchor();
+    hideMarkMenu(); // the text is about to move
     change();
     apply();
     save();
@@ -370,6 +394,510 @@
     flashTimers.push(setTimeout(() => m.classList.remove("on"), reduced ? 1200 : 900));
   }
 
+  /* ---------- Highlights ---------- */
+
+  // Each saved highlight keeps its text, a little text on either side, and its character offset in
+  // the page. Finding it again tries the offset first, then the text with the best matching context,
+  // then the same with whitespace collapsed. One that can't be found stays saved but isn't drawn.
+  let marks = []; // { start, end, range, rec } for highlights found on this page
+  let orphans = []; // saved records that could not be placed
+  let model = null; // the page text, see buildModel
+  let markState = null; // what the floating button acts on: { source, start, end, remove }
+  let pointerDown = false;
+  let selTimer = 0;
+  let lastWritten = null;
+
+  // MIA has one text per URL, so the protocol, "www.", the hash and a trailing index.htm don't matter.
+  function pageKey(kind) {
+    const host = location.hostname.replace(/^www\./, "");
+    const path = location.pathname.replace(/\/index\.html?$/i, "/");
+    return `${kind}:${host}${path}`;
+  }
+
+  function startMarks() {
+    const key = pageKey("marks");
+    document.addEventListener("selectionchange", onSelectionChange);
+    document.addEventListener("pointerdown", (e) => { if (!e.composedPath().includes(ui.mark)) pointerDown = true; }, true);
+    const release = () => { if (pointerDown) { pointerDown = false; onSelectionChange(); } };
+    document.addEventListener("pointerup", release, true);
+    document.addEventListener("pointercancel", release, true);
+
+    Promise.resolve()
+      .then(() => api?.storage?.local.get(key))
+      .then((stored) => {
+        const list = Array.isArray(stored?.[key]) ? stored[key] : [];
+        lastWritten = JSON.stringify(list);
+        placeMarks(list, { refresh: true });
+      })
+      .catch(() => placeMarks([]));
+
+    // Another tab with the same page changed its highlights.
+    api?.storage?.onChanged?.addListener((changes, area) => {
+      if (area !== "local" || !changes[key]) return;
+      const list = Array.isArray(changes[key].newValue) ? changes[key].newValue : [];
+      if (JSON.stringify(list) === lastWritten) return;
+      lastWritten = JSON.stringify(list);
+      hideMarkMenu();
+      placeMarks(list);
+    });
+  }
+
+  function storeMarks() {
+    const key = pageKey("marks");
+    const list = [...marks.map((m) => m.rec), ...orphans];
+    lastWritten = JSON.stringify(list);
+    Promise.resolve()
+      .then(() => (list.length ? api?.storage?.local.set({ [key]: list }) : api?.storage?.local.remove(key)))
+      .catch(() => {});
+  }
+
+  // All text in the body except scripts, styles and the reader's own elements, as one string,
+  // with the text nodes and where each one starts in it.
+  function buildModel() {
+    const parts = [];
+    const bases = [];
+    const index = new Map();
+    let text = "";
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => {
+        if (n.nodeType === Node.TEXT_NODE) return n.length ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        if (SKIP_TEXT.test(n.tagName) || n.id === "miar-host" || n.id === "miar-standby") return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_SKIP;
+      },
+    });
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      index.set(n, text.length);
+      parts.push(n);
+      bases.push(text.length);
+      text += n.data;
+    }
+    return { parts, bases, index, text, collapsed: null };
+  }
+
+  function pageText() {
+    if (!model || (model.parts.length && !model.parts[0].isConnected)) model = buildModel();
+    return model;
+  }
+
+  // A DOM boundary point as an offset in the page text.
+  function textOffset(container, offset) {
+    const m = pageText();
+    if (container.nodeType === Node.TEXT_NODE) {
+      const base = m.index.get(container);
+      if (base !== undefined) return base + Math.min(offset, container.length);
+    }
+    // Otherwise: where the first text node at or after the boundary starts.
+    const point = document.createRange();
+    point.setStart(container, offset);
+    let lo = 0;
+    let hi = m.parts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (point.comparePoint(m.parts[mid], 0) < 0) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < m.parts.length ? m.bases[lo] : m.text.length;
+  }
+
+  // Offsets in the page text back to a DOM Range.
+  function rangeFor(start, end) {
+    const m = pageText();
+    if (!m.parts.length) return null;
+    // The last text node starting at or before i (for an end: strictly before i).
+    const at = (i, isEnd) => {
+      let lo = 0;
+      let hi = m.parts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (isEnd ? m.bases[mid] < i : m.bases[mid] <= i) lo = mid;
+        else hi = mid - 1;
+      }
+      return [m.parts[lo], Math.max(0, Math.min(i - m.bases[lo], m.parts[lo].length))];
+    };
+    const r = document.createRange();
+    r.setStart(...at(start, false));
+    r.setEnd(...at(end, true));
+    return r;
+  }
+
+  const sameEnd = (a, b) => { let n = 0; while (n < a.length && n < b.length && a[a.length - 1 - n] === b[b.length - 1 - n]) n += 1; return n; };
+  const sameStart = (a, b) => { let n = 0; while (n < a.length && n < b.length && a[n] === b[n]) n += 1; return n; };
+
+  // Where `needle` occurs in `hay` with the closest matching context; ties go to the one nearest `hint`.
+  function bestMatch(hay, needle, prefix, suffix, hint) {
+    let best = -1;
+    let bestScore = -1;
+    let i = hay.indexOf(needle);
+    for (let tries = 0; i >= 0 && tries < 1000; tries += 1) {
+      const score = sameEnd(hay.slice(Math.max(0, i - prefix.length), i), prefix)
+        + sameStart(hay.slice(i + needle.length, i + needle.length + suffix.length), suffix);
+      if (score > bestScore || (score === bestScore && Math.abs(i - hint) < Math.abs(best - hint))) {
+        best = i;
+        bestScore = score;
+      }
+      i = hay.indexOf(needle, i + 1);
+    }
+    return best;
+  }
+
+  const squash = (s) => s.replace(/\s+/g, " ");
+
+  function locate(rec) {
+    const m = pageText();
+    const exact = typeof rec.exact === "string" ? rec.exact : "";
+    if (!exact) return null;
+    const prefix = String(rec.prefix || "");
+    const suffix = String(rec.suffix || "");
+    const hint = Number.isFinite(rec.start) ? rec.start : 0;
+    if (m.text.startsWith(exact, hint)) return [hint, hint + exact.length];
+    const i = bestMatch(m.text, exact, prefix, suffix, hint);
+    if (i >= 0) return [i, i + exact.length];
+
+    // Same again with every run of whitespace counted as one space (the page was re-wrapped or re-indented).
+    if (!m.collapsed) {
+      const map = [];
+      let s = "";
+      for (let j = 0; j < m.text.length; j += 1) {
+        const ws = /\s/.test(m.text[j]);
+        if (ws && s.endsWith(" ")) continue;
+        s += ws ? " " : m.text[j];
+        map.push(j);
+      }
+      m.collapsed = { s, map };
+    }
+    const { s, map } = m.collapsed;
+    const needle = squash(exact);
+    const k = bestMatch(s, needle, squash(prefix), squash(suffix), -1);
+    if (k < 0) return null;
+    return [map[k], map[k + needle.length - 1] + 1];
+  }
+
+  // `refresh` (on page load only): bring each record's title and address up to date, and flag the ones
+  // that can't be found, so the highlights page can show them. Not done for changes from other tabs,
+  // which already did the same.
+  function placeMarks(list, { refresh = false } = {}) {
+    marks = [];
+    orphans = [];
+    for (const rec of list) {
+      if (!rec || typeof rec !== "object") continue;
+      const span = locate(rec);
+      const range = span && rangeFor(...span);
+      if (range) marks.push({ start: span[0], end: span[1], range, rec });
+      else orphans.push(rec);
+    }
+    marks.sort((a, b) => a.start - b.start);
+    paintMarks();
+    if (!refresh) return;
+    let changed = false;
+    const set = (rec, k, v) => {
+      if (v === undefined ? k in rec : rec[k] === v) return;
+      if (v === undefined) delete rec[k];
+      else rec[k] = v;
+      changed = true;
+    };
+    for (const m of marks) set(m.rec, "missing", undefined);
+    for (const rec of orphans) set(rec, "missing", true);
+    for (const rec of [...marks.map((m) => m.rec), ...orphans]) {
+      set(rec, "title", pageTitle());
+      set(rec, "url", pageUrl());
+    }
+    if (changed) storeMarks();
+  }
+
+  function pageTitle() {
+    if (clean(document.title || "")) return clean(document.title);
+    // Some MIA pages have an empty <title>: use the first heading with letters in it instead.
+    const h = [...document.body.querySelectorAll("h1, h2, h3")].find((x) => hasLetters(clean(x.textContent)));
+    if (h) return clean(h.textContent).slice(0, 160);
+    try { return decodeURIComponent(location.pathname); } catch { return location.pathname; }
+  }
+
+  function pageUrl() {
+    return location.origin + location.pathname;
+  }
+
+  function paintMarks() {
+    if (marks.length) CSS.highlights.set(MARK, new Highlight(...marks.map((m) => m.range)));
+    else CSS.highlights.delete(MARK);
+    root.dataset.miarMarks = String(marks.length); // lets the test suite see what was placed
+  }
+
+  function makeMark(start, end) {
+    const { text } = pageText();
+    const rec = {
+      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      exact: text.slice(start, end),
+      prefix: text.slice(Math.max(0, start - MARK_CONTEXT), start),
+      suffix: text.slice(end, end + MARK_CONTEXT),
+      start,
+      created: Date.now(),
+      title: pageTitle(),
+      url: pageUrl(),
+    };
+    return { start, end, range: rangeFor(start, end), rec };
+  }
+
+  // A new highlight swallows any it overlaps, so there is never more than one layer of colour.
+  function addMark(start, end) {
+    const hit = marks.filter((m) => m.start < end && start < m.end);
+    for (const m of hit) {
+      start = Math.min(start, m.start);
+      end = Math.max(end, m.end);
+    }
+    marks = marks.filter((m) => !hit.includes(m));
+    marks.push(makeMark(start, end));
+    marks.sort((a, b) => a.start - b.start);
+    paintMarks();
+    storeMarks();
+  }
+
+  function removeMark(mark) {
+    marks = marks.filter((m) => m !== mark);
+    paintMarks();
+    storeMarks();
+  }
+
+  // The current selection as a span of page text, trimmed of whitespace, or null if there is nothing to highlight.
+  function selectionState() {
+    const sel = document.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const range = sel.getRangeAt(0);
+    const anc = range.commonAncestorContainer;
+    if (anc.getRootNode() !== document || !document.body.contains(anc)) return null;
+    const el = anc.nodeType === Node.ELEMENT_NODE ? anc : anc.parentElement;
+    if (!el || el.closest("#miar-host, #miar-standby, input, textarea, select, [contenteditable]")) return null;
+
+    const { text } = pageText();
+    let start = textOffset(range.startContainer, range.startOffset);
+    let end = textOffset(range.endContainer, range.endOffset);
+    while (start < end && /\s/.test(text[start])) start += 1;
+    while (end > start && /\s/.test(text[end - 1])) end -= 1;
+    if (end <= start) return null;
+
+    const backward = range.startContainer === sel.focusNode && range.startOffset === sel.focusOffset;
+    const remove = marks.find((m) => m.start <= start && end <= m.end) || null;
+    return { source: "selection", start, end, remove, range, backward };
+  }
+
+  function onSelectionChange() {
+    if (pointerDown) return; // wait until the drag ends
+    clearTimeout(selTimer);
+    selTimer = setTimeout(() => {
+      const state = settings.enabled ? selectionState() : null;
+      if (state) {
+        const rects = [...state.range.getClientRects()].filter((r) => r.width || r.height);
+        const rect = state.backward ? rects[0] : rects[rects.length - 1];
+        if (rect) showMarkMenu(state, rect);
+      } else if (markState?.source === "selection") {
+        hideMarkMenu();
+      }
+    }, 120);
+  }
+
+  // A plain click on highlighted text offers to remove it.
+  function markClick(e) {
+    hideMarkMenu();
+    if (!marks.length || e.target.closest?.("a[href]")) return;
+    const sel = document.getSelection();
+    if (sel && !sel.isCollapsed) return; // the end of a drag, handled by the selection button
+    const c = caretAt(e.clientX, e.clientY);
+    if (!c?.node || c.node.getRootNode() !== document) return;
+    const inside = (r) => e.clientX >= r.left - 1 && e.clientX <= r.right + 1 && e.clientY >= r.top - 1 && e.clientY <= r.bottom + 1;
+    for (const m of marks) {
+      let hit = false;
+      try { hit = m.range.isPointInRange(c.node, c.offset); } catch { /* node outside the document */ }
+      const rect = hit && [...m.range.getClientRects()].find(inside);
+      if (rect) {
+        showMarkMenu({ source: "click", start: m.start, end: m.end, remove: m }, rect);
+        return;
+      }
+    }
+  }
+
+  function actOnMark(state) {
+    hideMarkMenu();
+    if (state.remove) removeMark(state.remove);
+    else addMark(state.start, state.end);
+    if (state.source === "selection") document.getSelection()?.removeAllRanges();
+  }
+
+  function showMarkMenu(state, rect) {
+    if (!ui) return;
+    markState = state;
+    const label = state.remove ? "Remove highlight" : "Highlight";
+    ui.markLabel.textContent = label;
+    ui.markBtn.title = `${label} (${MARK_SHORTCUT})`;
+    ui.mark.classList.toggle("remove", !!state.remove);
+    ui.mark.hidden = false;
+    const w = ui.mark.offsetWidth;
+    const h = ui.mark.offsetHeight;
+    const left = Math.min(Math.max(8, rect.left + rect.width / 2 - w / 2), root.clientWidth - w - 8);
+    const top = rect.top - h - 8 >= 8 ? rect.top - h - 8 : rect.bottom + 8;
+    ui.mark.style.left = left + window.scrollX + "px";
+    ui.mark.style.top = top + window.scrollY + "px";
+  }
+
+  function hideMarkMenu() {
+    if (ui) ui.mark.hidden = true;
+    markState = null;
+  }
+
+  /* ---------- Resume where you left off ---------- */
+
+  // About a second after you stop scrolling, the word a third of the way down the window is saved for
+  // this page, as text with context like a highlight, so a new text size, width or a small edit to the
+  // page doesn't lose it. On the next visit a card offers to go back there.
+  const PLACE_CHARS = 40;
+  let placeTimer = 0;
+  let resumeAt = null; // { range, sentence } while the card is showing
+
+  function startPlace() {
+    window.addEventListener("scroll", onPlaceScroll, { passive: true });
+    window.addEventListener("pagehide", () => { clearTimeout(placeTimer); savePlace(); });
+    // A link to a section of the page means you came for that place, not your old one.
+    if (location.hash.length > 1) return;
+    const key = pageKey("place");
+    Promise.resolve()
+      .then(() => api?.storage?.local.get(key))
+      .then((stored) => offerResume(stored?.[key]))
+      .catch(() => {});
+  }
+
+  function onPlaceScroll() {
+    clearTimeout(placeTimer);
+    if (resumeAt) {
+      // Already there (scrolled by hand, or the browser restored the position): the card has done its job.
+      const r = resumeAt.range.getBoundingClientRect();
+      if (r.bottom > 0 && r.top < window.innerHeight) hideResume();
+      return; // don't overwrite the saved place while it is still on offer
+    }
+    placeTimer = setTimeout(savePlace, 1000);
+  }
+
+  function savePlace() {
+    if (resumeAt || !ui) return;
+    const key = pageKey("place");
+    const store = (fn) => Promise.resolve().then(fn).catch(() => {});
+    // Back at the start: nothing to come back to.
+    if (window.scrollY < window.innerHeight / 2) {
+      store(() => api?.storage?.local.remove(key));
+      return;
+    }
+    const anchor = captureAnchor();
+    if (!anchor) return;
+    const { text } = pageText();
+    let start = textOffset(anchor.mark.startContainer, anchor.mark.startOffset);
+    // From the start of the word. Chinese, Japanese and Korean have no spaces between words, so there
+    // every character counts as one; the cap covers very long words and runs without spaces.
+    const cjk = (c) => new RegExp(CJK.source).test(c);
+    for (let n = 0; n < 30 && start > 0 && /\S/.test(text[start - 1]) && !cjk(text[start - 1]) && !cjk(text[start]); n += 1) start -= 1;
+    const exact = text.slice(start, start + PLACE_CHARS);
+    if (!exact.trim()) return;
+    const rec = {
+      exact,
+      prefix: text.slice(Math.max(0, start - MARK_CONTEXT), start),
+      suffix: text.slice(start + exact.length, start + exact.length + MARK_CONTEXT),
+      start,
+      // How far down the window the word was. Usually a third, but further when that point fell on
+      // a blank line, so resume lands it where it was rather than always at a third.
+      at: Math.round(Math.min(0.9, Math.max(0.05, anchor.top / window.innerHeight)) * 1000) / 1000,
+      saved: Date.now(),
+    };
+    store(() => api?.storage?.local.set({ [key]: rec }));
+  }
+
+  function offerResume(rec) {
+    if (!rec || typeof rec !== "object" || !settings.enabled || !ui) return;
+    const span = locate(rec);
+    const range = span && rangeFor(span[0], span[0] + 1);
+    if (!range) return;
+    // Not worth a card if the place is already on screen.
+    const r = range.getBoundingClientRect();
+    if (r.bottom > 0 && r.top < window.innerHeight) return;
+    const sentence = sentenceRange(range.startContainer, range.startOffset);
+    let snippet = clean(sentence?.toString() || rec.exact);
+    if (snippet.length > 120) snippet = snippet.slice(0, 118).trimEnd() + "…";
+    const at = typeof rec.at === "number" && rec.at > 0 && rec.at < 1 ? rec.at : 0.33; // older records have none
+    resumeAt = { range, sentence, at };
+    ui.resumeText.textContent = snippet;
+    ui.resume.hidden = false;
+  }
+
+  function resume() {
+    if (!resumeAt) return;
+    const { range, sentence, at } = resumeAt;
+    hideResume();
+    // Land the word where it was saved from, then flash its sentence.
+    glideTo(range, { at, done: () => { if (sentence) flash(sentence); } });
+  }
+
+  function hideResume() {
+    resumeAt = null;
+    if (ui) ui.resume.hidden = true;
+  }
+
+  /* ---------- Scrolling to a section or note ---------- */
+
+  // Section ids the reader adds to headings (miar-h3) don't exist when the browser handles the address,
+  // so a link such as page.htm#miar-h3 would open at the top. Go there once they exist. A reload or
+  // Back restores the earlier scroll position afterwards, which takes precedence.
+  function jumpToOwnAnchor() {
+    let id = location.hash.slice(1);
+    try { id = decodeURIComponent(id); } catch { /* keep as is */ }
+    if (!/^miar-h\d+$/.test(id)) return;
+    const el = document.getElementById(id);
+    if (el) window.scrollBy({ top: el.getBoundingClientRect().top - 24, left: 0, behavior: "instant" });
+  }
+
+  // A short eased scroll with a fixed time limit. The browser's own smooth scrolling varies in speed
+  // between browsers and can drag on across a long chapter. Any wheel, touch, key or click stops it.
+  let glideFrame = 0;
+  let glideStop = null;
+  // `target` is an element or a Range. `at` lands it that far down the window (0 to 1) instead.
+  function glideTo(target, { center = false, at = null, done = null } = {}) {
+    glideStop?.();
+    const rect = target.getBoundingClientRect();
+    const startY = window.scrollY;
+    const max = root.scrollHeight - window.innerHeight;
+    const offset = center ? rect.top + rect.height / 2 - window.innerHeight / 2
+      : at !== null ? rect.top - window.innerHeight * at
+      : rect.top - 24; // a little room above a heading
+    const endY = Math.max(0, Math.min(max, startY + offset));
+    const dist = endY - startY;
+    const jump = (y) => window.scrollTo({ top: y, left: window.scrollX, behavior: "instant" });
+    if (Math.abs(dist) < 2) {
+      done?.();
+      return;
+    }
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      jump(endY);
+      done?.();
+      return;
+    }
+
+    const duration = Math.min(650, 300 + Math.abs(dist) / 40); // ms: short hops quick, long ones capped
+    const t0 = performance.now();
+    const events = ["wheel", "touchstart", "keydown", "pointerdown"];
+    const stop = () => {
+      cancelAnimationFrame(glideFrame);
+      events.forEach((t) => window.removeEventListener(t, stop, true));
+      glideStop = null;
+    };
+    events.forEach((t) => window.addEventListener(t, stop, { capture: true, passive: true }));
+    glideStop = stop;
+    const step = (now) => {
+      const p = Math.min(1, (now - t0) / duration);
+      jump(startY + dist * (1 - Math.pow(1 - p, 3))); // ease out: fast start, gentle landing
+      if (p < 1) {
+        glideFrame = requestAnimationFrame(step);
+      } else {
+        stop();
+        done?.();
+      }
+    };
+    glideFrame = requestAnimationFrame(step);
+  }
+
   /* ---------- Footnotes ---------- */
 
   function samePageTarget(a) {
@@ -456,7 +984,7 @@
 
     ui.popGoto.onclick = () => {
       hidePop();
-      (note.anchor || note).scrollIntoView({ behavior: "smooth", block: "center" });
+      glideTo(note.anchor || note, { center: true });
     };
     activeRef = a;
   }
@@ -472,12 +1000,14 @@
     ui.widthBtn.setAttribute("aria-expanded", "false");
     ui.toc.classList.remove("open");
     ui.tocBtn?.setAttribute("aria-expanded", "false");
+    ui.hint.classList.remove("open");
+    ui.markToolBtn?.setAttribute("aria-expanded", "false");
   }
 
   function onClick(e) {
     if (!ui) return;
     const path = e.composedPath();
-    if (path.includes(ui.pop) || path.includes(ui.bar) || path.includes(ui.toc)) return;
+    if (path.includes(ui.pop) || path.includes(ui.bar) || path.includes(ui.toc) || path.includes(ui.mark) || path.includes(ui.hint)) return;
     closeMenus();
     if (!settings.enabled) return;
 
@@ -485,11 +1015,13 @@
     const plain = e.button === 0 && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
     if (a && plain) {
       e.preventDefault();
+      hideMarkMenu();
       if (activeRef === a && !ui.pop.hidden) hidePop();
       else showPop(a);
       return;
     }
     hidePop();
+    if (CAN_MARK && plain) markClick(e);
   }
 
   /* ---------- Contents ---------- */
@@ -518,39 +1050,11 @@
   }
 
   function collectContents() {
-    let hs = [...document.body.querySelectorAll("h1, h2, h3, h4, h5")].filter((h) => h.textContent.trim());
-
-    // 1. The page header: headings before the first real paragraph usually hold the author,
-    //    the work's title and dates. Keep only the ones that read like sections, plus the last
-    //    one right before the text (normally the opening section's title), unless it's a date or a byline.
-    hs = hs.filter((h) => hasLetters(h.textContent));
     const firstText = [...document.body.querySelectorAll("p, dd, blockquote")].find(isBodyParagraph) || firstTextBlock();
-    if (firstText) {
-      const header = hs.filter((h) => h.compareDocumentPosition(firstText) & Node.DOCUMENT_POSITION_FOLLOWING);
-      const last = header[header.length - 1];
-      const drop = new Set(header.filter((h) => {
-        const t = clean(h.textContent);
-        if (isDateLine(t) || isByline(t)) return true;
-        if (SECTION_LIKE.test(t)) return false;
-        return h !== last;
-      }));
-      hs = hs.filter((h) => !drop.has(h) && !isDateLine(clean(h.textContent)));
-    }
-
-    // 2. Split headings: "SECTION 1" directly followed by "THE TWO FACTORS…" become one entry.
-    const items = [];
-    for (let i = 0; i < hs.length; i += 1) {
-      const h = hs[i];
-      const next = hs[i + 1];
-      let text = clean(h.textContent);
-      let levelTag = h.tagName;
-      if (next && SPLIT_LABEL.test(text) && nextElementIs(h, next)) {
-        text = `${text.replace(/[.:]\s*$/, "")}: ${clean(next.textContent)}`;
-        levelTag = next.tagName;
-        i += 1;
-      }
-      items.push({ h, text, levelTag });
-    }
+    const tags = [...document.body.querySelectorAll("h1, h2, h3, h4, h5")].map((h) => ({ h, text: clean(h.textContent), levelTag: h.tagName }));
+    let items = contentsItems(tags, firstText, false);
+    // Older pages (many Russian ones) have no heading tags: their titles are centred bold paragraphs.
+    if (items.length < 2) items = contentsItems(pseudoHeadings(), firstText, true);
 
     // 3. Normalise levels: indent by the levels actually used, never more than one step deeper
     //    than the previous entry, at most three levels.
@@ -578,6 +1082,83 @@
     return links.length >= 2 ? links : [];
   }
 
+  // Steps 1 and 2 of the contents: `hs` is a list of { h, text, levelTag }, in page order.
+  // `guessed` is true for headings recognised by their look rather than by their tag.
+  function contentsItems(hs, firstText, guessed) {
+    // 1. The page header: headings before the first real paragraph usually hold the author,
+    //    the work's title and dates. Keep only the ones that read like sections, plus the last
+    //    one right before the text (normally the opening section's title), unless it's a date or a byline.
+    //    Guessed headings above the text are nearly always the work's own title, so only section-like ones stay.
+    hs = hs.filter((x) => x.text && hasLetters(x.text));
+    if (firstText) {
+      const header = hs.filter((x) => x.h.compareDocumentPosition(firstText) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const last = header[header.length - 1];
+      const drop = new Set(header.filter((x) => {
+        if (isDateLine(x.text) || isByline(x.text)) return true;
+        if (SECTION_LIKE.test(x.text)) return false;
+        return guessed || x !== last;
+      }));
+      hs = hs.filter((x) => !drop.has(x) && !isDateLine(x.text));
+    }
+
+    // 2. Split headings: "SECTION 1" directly followed by "THE TWO FACTORS…" become one entry.
+    const items = [];
+    for (let i = 0; i < hs.length; i += 1) {
+      const cur = hs[i];
+      const next = hs[i + 1];
+      let { text, levelTag } = cur;
+      if (next && SPLIT_LABEL.test(text) && nextElementIs(cur.end || cur.h, next.h)) {
+        text = `${text.replace(/[.:]\s*$/, "")}: ${next.text}`;
+        levelTag = next.levelTag;
+        i += 1;
+      }
+      items.push({ h: cur.h, text, levelTag });
+    }
+    return items;
+  }
+
+  // Titles on pages without heading tags: short centred paragraphs that are bold or in capitals,
+  // such as <b><p align="center">ДОГМАТИЗМ И "СВОБОДА КРИТИКИ"</p></b>. Lettered subsections
+  // ("а) ЧТО ЗНАЧИТ…") go one level below the rest.
+  function pseudoHeadings() {
+    const found = [];
+    for (const el of document.body.querySelectorAll("p, div, center")) {
+      const text = clean(el.textContent);
+      if (text.length < 2 || text.length > 200 || !hasLetters(text)) continue;
+      if (el.querySelector("p, div, center, table, ul, ol") || el.closest("h1, h2, h3, h4, h5, h6, #miar-host, #miar-standby")) continue;
+      if (!/center/.test(getComputedStyle(el).textAlign)) continue;
+      let linkLen = 0;
+      el.querySelectorAll("a[href]").forEach((a) => { linkLen += clean(a.textContent).length; });
+      if (linkLen > text.length / 2) continue; // centred navigation links
+      const capitals = text === text.toUpperCase() && text !== text.toLowerCase();
+      if (!capitals && !isBold(el)) continue;
+      found.push({ h: el, text, levelTag: /^\s*[a-zа-яё][.)]\s/i.test(text) ? "P2" : "P1" });
+    }
+    // A title broken over two centred lines ("II. СТИХИЙНОСТЬ МАСС И СОЗНАТЕЛЬНОСТЬ" + "СОЦИАЛ-ДЕМОКРАТИИ") is one entry.
+    const merged = [];
+    for (const x of found) {
+      const prev = merged[merged.length - 1];
+      if (prev && nextElementIs(prev.end, x.h) && !SECTION_LIKE.test(x.text)) {
+        prev.text += " " + x.text;
+        prev.end = x.h;
+      } else {
+        merged.push({ ...x, end: x.h });
+      }
+    }
+    return merged;
+  }
+
+  function isBold(el) {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let any = false;
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.data.trim()) continue;
+      if (parseInt(getComputedStyle(n.parentElement).fontWeight, 10) < 600) return false;
+      any = true;
+    }
+    return any;
+  }
+
   // For pages without <p>: the first stretch of real text that isn't inside a heading or a link.
   function firstTextBlock() {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
@@ -601,6 +1182,29 @@
     const total = textWeight(document.body.textContent);
     for (const q of document.body.querySelectorAll("blockquote, .quoteb, .indentb, .quote")) {
       if (textWeight(q.textContent) > total * 0.5) q.classList.add("miar-unquote");
+    }
+    markSpacers();
+  }
+
+  // Old pages add space with a <br> after a heading or rule, or an empty <p>&nbsp;</p>. The
+  // stylesheet already spaces blocks, so these only widen the gaps. A <br> counts when nothing but
+  // a block (or another such <br>) comes before it, so it never ends a line of text.
+  // Empty blocks holding an id or a named anchor are kept, since links may point at them.
+  function markSpacers() {
+    const BLOCK = /^(H[1-6]|HR|P|DIV|CENTER|TABLE|BLOCKQUOTE|UL|OL|DL|PRE)$/;
+    const prevNode = (n) => {
+      let p = n.previousSibling;
+      while (p && (p.nodeType === Node.COMMENT_NODE || (p.nodeType === Node.TEXT_NODE && !p.data.trim()))) p = p.previousSibling;
+      return p;
+    };
+    for (const br of document.body.querySelectorAll("br")) {
+      const p = prevNode(br);
+      if (p?.nodeType === Node.ELEMENT_NODE && (BLOCK.test(p.tagName) || p.classList.contains("miar-gap"))) br.classList.add("miar-gap");
+    }
+    for (const el of document.body.querySelectorAll("p, div, center")) {
+      if (el.textContent.trim() || el.id || el.querySelector("img, svg, video, iframe, object, table, hr, input, [id], a[name]")) continue;
+      if (el.closest("#miar-host, #miar-standby")) continue;
+      el.classList.add("miar-gap");
     }
   }
 
@@ -731,6 +1335,24 @@
         <div class="pop-body"></div>
         <button class="goto" type="button">Go to note</button>
       </div>
+      <div class="panel hint" role="note">
+        <p class="hint-title">Highlighting</p>
+        <p>Select text on the page, then click <b>Highlight</b> or press <kbd>${MARK_SHORTCUT}</kbd>.</p>
+        <p class="muted">Click a highlight to remove it. Highlights are saved in this browser and come back when you return to the page.</p>
+        <button type="button" class="hint-all">See all highlights, export or back up</button>
+      </div>
+      <div class="panel resume" hidden role="region" aria-label="Continue reading">
+        <button type="button" class="resume-go">
+          <span class="resume-label">Continue where you left off</span>
+          <span class="resume-text" dir="auto"></span>
+        </button>
+        <button type="button" class="resume-close" title="Dismiss" aria-label="Dismiss">×</button>
+      </div>
+      <div class="mark" hidden>
+        <button type="button" class="mark-btn" aria-keyshortcuts="Alt+M">
+          <span class="swatch" aria-hidden="true"></span><span class="mark-label">Highlight</span>
+        </button>
+      </div>
       <div class="bar" role="toolbar" aria-label="Reading settings">
         <button type="button" class="collapse" data-act="collapse" aria-expanded="true">
           ${CHEVRON}
@@ -760,7 +1382,8 @@
               </div>
             </div>
             <button type="button" data-act="theme" title="Change theme"></button>
-            <button type="button" data-act="toc" aria-expanded="false" title="Contents" aria-label="Contents"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+            <button type="button" data-act="toc" aria-expanded="false" title="Contents" aria-label="Contents"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="2.5" cy="3.5" r="1.1" fill="currentColor"/><circle cx="2.5" cy="12.5" r="1.1" fill="currentColor"/><path d="M5.5 3.5h8M7.5 8h6M5.5 12.5h8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+            ${CAN_MARK ? `<button type="button" data-act="mark" aria-expanded="false" title="Highlight selected text (${MARK_SHORTCUT})" aria-label="Highlight" aria-keyshortcuts="Alt+M"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5l4 4-6 6H3.5v-4z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M2 14.5h12" stroke="var(--miar-mark-line)" stroke-width="2.5" stroke-linecap="round"/></svg></button>` : ""}
             <span class="divider" aria-hidden="true"></span>
           </div>
           <button type="button" class="switch" role="switch" aria-checked="true" data-act="toggle" title="Reader on or off (${SHORTCUT_LABEL})" aria-keyshortcuts="Alt+R">
@@ -778,6 +1401,13 @@
       pop: $(".pop"),
       popBody: $(".pop-body"),
       popGoto: $(".goto"),
+      mark: $(".mark"),
+      markBtn: $(".mark-btn"),
+      markLabel: $(".mark-label"),
+      markToolBtn: $('[data-act="mark"]'),
+      hint: $(".hint"),
+      resume: $(".resume"),
+      resumeText: $(".resume-text"),
       progress: $(".progress"),
       marker: $(".marker"),
       collapseBtn: $(".collapse"),
@@ -807,7 +1437,17 @@
         link.textContent = item.text;
         link.style.paddingInlineStart = 8 + item.depth * 14 + "px";
         if (item.depth >= 2) link.classList.add("minor");
-        link.addEventListener("click", () => closeMenus());
+        link.addEventListener("click", (e) => {
+          closeMenus();
+          if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // new tab etc.
+          const target = samePageTarget(link);
+          if (!target) return;
+          e.preventDefault();
+          // The address shows the section, but without a new history entry: Back leaves the page
+          // instead of stepping through every section visited.
+          history.replaceState(history.state, "", link.hash);
+          glideTo(target);
+        });
         els.toc.append(link);
       }
     } else {
@@ -847,10 +1487,23 @@
       els.sizeInput.value = els.sizeInput.value.replace(/\D/g, "");
     });
 
+    // Keep the selection when the button is pressed, so there is still something to highlight.
+    els.mark.addEventListener("mousedown", (e) => e.preventDefault());
+    els.markBtn.addEventListener("click", () => { if (markState) actOnMark(markState); });
+    els.markToolBtn?.addEventListener("mousedown", (e) => e.preventDefault());
+    $(".resume-go").addEventListener("click", resume);
+    // The background script opens the page: a content script can't open extension pages itself.
+    $(".hint-all").addEventListener("click", () => {
+      closeMenus();
+      Promise.resolve().then(() => api?.runtime?.sendMessage({ type: "open-highlights" })).catch(() => {});
+    });
+    $(".resume-close").addEventListener("click", hideResume);
+
     els.bar.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-act]");
       const act = btn?.dataset.act;
       if (!act) return;
+      if (act === "width" || act === "toc" || act === "mark") hideResume(); // these open where the card sits
 
       if (act === "width") {
         const open = !els.widthMenu.classList.contains("open");
@@ -864,6 +1517,16 @@
         closeMenus();
         els.toc.classList.toggle("open", open);
         els.tocBtn.setAttribute("aria-expanded", String(open));
+        return;
+      }
+      // With text selected, highlight it (or remove the highlight it is in). Otherwise explain how.
+      if (act === "mark") {
+        const state = selectionState();
+        const open = !state && !els.hint.classList.contains("open");
+        closeMenus();
+        if (state) actOnMark(state);
+        els.hint.classList.toggle("open", open);
+        els.markToolBtn.setAttribute("aria-expanded", String(open));
         return;
       }
       if (act !== "width-set") closeMenus();
@@ -966,7 +1629,7 @@
       box-shadow: 0 8px 28px rgb(0 0 0 / 0.16);
     }
     .width { position: relative; display: flex; }
-    .menu, .toc {
+    .menu, .toc, .hint {
       opacity: 0; visibility: hidden; pointer-events: none;
       transition: opacity 0.14s ease, transform 0.14s ease, visibility 0s linear 0.14s;
     }
@@ -974,7 +1637,7 @@
       position: absolute; bottom: calc(100% + 10px); left: 50%;
       transform: translate(-50%, 6px);
     }
-    .width.open .menu, .toc.open {
+    .width.open .menu, .toc.open, .hint.open {
       opacity: 1; visibility: visible; pointer-events: auto;
       transition: opacity 0.14s ease, transform 0.14s ease, visibility 0s;
     }
@@ -1033,6 +1696,63 @@
       font: 12px/1 system-ui, sans-serif; color: var(--miar-muted);
     }
     .pop .goto:hover { background: none; color: var(--miar-link); }
+
+    /* "Continue where you left off", shown on arrival when a reading position was saved for this page. */
+    .resume {
+      position: fixed; right: 16px; bottom: 64px; z-index: 2147483646;
+      display: flex; align-items: flex-start; gap: 2px; padding: 4px;
+      width: min(21rem, calc(100vw - 32px)); box-sizing: border-box;
+      font: 13px/1.4 system-ui, -apple-system, sans-serif;
+      animation: rise 0.16s ease-out;
+    }
+    .resume-go {
+      flex: 1; min-width: 0; height: auto; padding: 8px 10px; border-radius: 8px;
+      display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+      white-space: normal; text-align: start;
+    }
+    .resume-label { font-weight: 600; }
+    .resume-label::after { content: " ↓"; color: var(--miar-link); }
+    .resume-text {
+      color: var(--miar-muted); font: italic 14px/1.4 var(--miar-serif); width: 100%;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .resume-close { width: 28px; height: 28px; padding: 0; border-radius: 6px; color: var(--miar-muted); font-size: 17px; }
+
+    /* How highlighting works, opened from the toolbar button when nothing is selected. */
+    .hint {
+      position: fixed; right: 16px; bottom: 64px; z-index: 2147483647;
+      width: min(19rem, calc(100vw - 32px)); padding: 12px 14px; box-sizing: border-box;
+      color: var(--miar-fg); font: 13px/1.45 system-ui, -apple-system, sans-serif;
+      transform: translateY(6px);
+    }
+    .hint.open { transform: translateY(0); }
+    .hint p { margin: 0 0 6px; }
+    .hint p.muted { color: var(--miar-muted); }
+    .hint .hint-all {
+      height: auto; padding: 2px 0; border-radius: 0; color: var(--miar-link); font-weight: 600;
+    }
+    .hint .hint-all:hover, .hint .hint-all:focus-visible { background: none; text-decoration: underline; }
+    .hint .hint-title { font-weight: 600; }
+    .hint kbd {
+      font: 12px/1 system-ui, -apple-system, sans-serif; padding: 2px 5px; border-radius: 4px;
+      border: 1px solid var(--miar-rule); background: var(--miar-bg);
+    }
+
+    /* Floating button over a selection or a clicked highlight. */
+    .mark {
+      position: absolute; z-index: 2147483647; padding: 3px; box-sizing: border-box;
+      background: var(--miar-panel); border: 1px solid var(--miar-rule); border-radius: 999px;
+      box-shadow: 0 4px 18px rgb(0 0 0 / 0.14);
+      font: 13px/1 system-ui, -apple-system, sans-serif;
+      animation: rise 0.12s ease-out;
+    }
+    .mark button { height: 30px; gap: 7px; padding: 0 12px 0 10px; }
+    .swatch {
+      width: 11px; height: 11px; border-radius: 3px; box-sizing: border-box;
+      background: var(--miar-mark); box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.12);
+    }
+    .mark.remove .swatch { background: none; box-shadow: inset 0 0 0 1.5px var(--miar-muted); }
+    @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
     @keyframes fade-in { from { opacity: 0; transform: translateX(4px); } to { opacity: 1; transform: none; } }
     @media (prefers-reduced-motion: reduce) {

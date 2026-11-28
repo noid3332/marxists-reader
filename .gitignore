@@ -172,3 +172,6 @@ package-lock.json
 
 # Store listing images (uploaded in the dashboard, not part of the extension)
 store-assets/
+
+# Personal Claude Code instructions
+CLAUDE.local.md

@@ -6,6 +6,8 @@ html[data-miar-theme] {
   --miar-link: #9b1c1c;
   --miar-rule: #e3e1da;
   --miar-panel: #ffffff;
+  --miar-mark: rgb(255 221 87 / 0.5);
+  --miar-mark-line: #e6b422;
   --miar-serif: "Iowan Old Style", "Charter", "Source Serif 4", "Source Serif Pro", Georgia, serif;
 }
 html[data-miar-theme="sepia"] {
@@ -15,6 +17,8 @@ html[data-miar-theme="sepia"] {
   --miar-link: #8a2b12;
   --miar-rule: #e2d6c1;
   --miar-panel: #fbf6ec;
+  --miar-mark: rgb(236 196 72 / 0.45);
+  --miar-mark-line: #cf9f2a;
 }
 html[data-miar-theme="dark"] {
   --miar-bg: #161615;
@@ -23,6 +27,8 @@ html[data-miar-theme="dark"] {
   --miar-link: #f08a7a;
   --miar-rule: #34332f;
   --miar-panel: #22211f;
+  --miar-mark: rgb(214 170 40 / 0.32);
+  --miar-mark-line: #c39a2e;
   color-scheme: dark;
 }
 /* Hide the page for the moment between load and the article check, so nothing flashes. */
@@ -45,8 +51,10 @@ html.miar body {
   margin: 0 auto !important;
   padding: 3rem max(1.25rem, 3vw) 7rem !important;
   text-rendering: optimizeLegibility;
-  hyphens: auto;
-  -webkit-hyphens: auto;
+  /* No automatic hyphenation: with left-aligned text it splits words without evening out any spacing.
+     Soft hyphens already in the page still apply. */
+  hyphens: manual;
+  -webkit-hyphens: manual;
 }
 
 /* Right-to-left pages (Arabic, Farsi) whose direction came from MIA's own stylesheet,
@@ -85,6 +93,9 @@ html.miar body h1 { font-size: 2em !important; margin-top: 0.5em !important; }
 html.miar body h2 { font-size: 1.5em !important; }
 html.miar body h3 { font-size: 1.25em !important; }
 html.miar body :is(h4, h5, h6) { font-size: 1.05em !important; }
+/* A heading straight after another (author under a title, a chapter's name under its number)
+   belongs with it, so it doesn't get the full gap that opens a new section. */
+html.miar body :is(h1, h2, h3, h4, h5, h6) + :is(h1, h2, h3, h4, h5, h6) { margin-top: 0.4em !important; }
 
 html.miar body p {
   margin: 0 0 1em !important;
@@ -123,9 +134,14 @@ html.miar body :is(.information, .info, .updat, .footer, .note) {
 html.miar body hr {
   border: 0 !important;
   border-top: 1px solid var(--miar-rule) !important;
-  margin: 2.5em 0 !important;
+  margin: 1.6em 0 !important;
   height: 0 !important;
 }
+/* Spacer <br>s and empty paragraphs, marked by reader.js. */
+html.miar body .miar-gap { display: none !important; }
+/* Rules next to a heading: the heading's own margin already separates them. */
+html.miar body :is(h1, h2, h3, h4, h5, h6) + hr { margin-top: 1em !important; }
+html.miar body hr + :is(h1, h2, h3, h4, h5, h6) { margin-top: 1.2em !important; }
 
 html.miar body :is(img, video, svg) { max-width: 100% !important; height: auto !important; }
 html.miar body table { max-width: 100% !important; width: auto !important; border-collapse: collapse; font-size: 0.9em; }
@@ -165,6 +181,12 @@ html.miar body a.miar-ref {
 ::highlight(miar-place-2) { background-color: rgb(255 196 0 / 0.28); }
 ::highlight(miar-place-3) { background-color: rgb(255 196 0 / 0.16); }
 ::highlight(miar-place-4) { background-color: rgb(255 196 0 / 0.07); }
+
+/* Saved highlights. Only while the reader is on, so "show original" stays the untouched page.
+   The colours repeat --miar-mark, since custom properties inside ::highlight are not reliable everywhere. */
+html.miar ::highlight(miar-mark) { background-color: rgb(255 221 87 / 0.5); }
+html.miar[data-miar-theme="sepia"] ::highlight(miar-mark) { background-color: rgb(236 196 72 / 0.45); }
+html.miar[data-miar-theme="dark"] ::highlight(miar-mark) { background-color: rgb(214 170 40 / 0.32); }
 
 @media print {
   #miar-host { display: none !important; }
