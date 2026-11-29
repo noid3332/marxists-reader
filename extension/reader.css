@@ -237,6 +237,10 @@ html.miar[data-miar-theme="dark"] ::highlight(miar-mark-green) { background-colo
 html.miar[data-miar-theme="dark"] ::highlight(miar-mark-orange) { background-color: rgb(225 125 45 / 0.45); }
 html.miar[data-miar-theme="dark"] ::highlight(miar-mark-pink) { background-color: rgb(220 85 125 / 0.42); }
 html.miar[data-miar-theme="dark"] ::highlight(miar-mark-purple) { background-color: rgb(155 110 230 / 0.45); }
+/* After "Open in text" found the highlight: the browser's text-fragment highlight (from the fallback part of
+   the link) is hidden, so the highlight's own colour shows. */
+html.miar-linked ::target-text { background-color: transparent; color: inherit; }
+
 /* Highlights with a note get a dotted underline as well. */
 html.miar ::highlight(miar-noted) { text-decoration: underline dotted rgb(0 0 0 / 0.55); text-decoration-thickness: 2px; }
 html.miar[data-miar-theme="dark"] ::highlight(miar-noted) { text-decoration: underline dotted rgb(255 255 255 / 0.6); text-decoration-thickness: 2px; }

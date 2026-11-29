@@ -512,6 +512,9 @@
     const m = marks.find((x) => x.rec.id === LINKED_MARK);
     history.replaceState(history.state, "", location.pathname + location.search);
     if (!m) return; // not found on the page any more; the text fragment in the link may still find it
+    // Found: hide the browser's own text-fragment highlight, which would otherwise cover this highlight's
+    // colour (and any change to it) until the next click.
+    root.classList.add("miar-linked");
     requestAnimationFrame(() => glideTo(m.range, { at: 0.3, done: () => flash(m.range) }));
   }
 
@@ -934,15 +937,26 @@
 
   // With a colour (a swatch): highlight in it, or recolour the highlight the state is on.
   // Without (Alt+M, the toolbar button, Remove): highlight in the last colour used, or remove.
+  // Picking a colour leaves the menu open, now belonging to that highlight, so colours can be tried one after
+  // another (and a note added). Remove, Alt+M and the toolbar button close it.
   function actOnMark(state, color = null) {
-    hideMarkMenu();
-    if (state.remove) {
-      if (color) recolorMark(state.remove, color);
-      else removeMark(state.remove);
-    } else {
-      addMark(state.start, state.end, color || settings.markColor);
+    if (color) {
+      flushNote();
+      const mark = state.remove || addMark(state.start, state.end, color);
+      if (state.remove) recolorMark(mark, color);
+      pickColor(color);
+      if (state.source === "selection") document.getSelection()?.removeAllRanges();
+      if (!ui || ui.mark.hidden) return;
+      markState = { source: "click", start: mark.start, end: mark.end, remove: mark };
+      labelSwatches();
+      ui.markBtn.hidden = false;
+      ui.markBtn.title = `Remove the highlight${mark.rec.note ? " and its note" : ""} (${MARK_SHORTCUT})`;
+      placeMarkMenu();
+      return;
     }
-    if (color) pickColor(color);
+    hideMarkMenu();
+    if (state.remove) removeMark(state.remove);
+    else addMark(state.start, state.end, settings.markColor);
     if (state.source === "selection") document.getSelection()?.removeAllRanges();
   }
 
