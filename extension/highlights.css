@@ -1,4 +1,7 @@
-/* The highlights page. Colours come from the theme tokens in reader.css. */
+/* The highlights page. Colours come from the theme tokens in reader.css. Built like the reader's toolbar:
+   controls sit in a bordered bar, buttons themselves have no outline and get a grey pill on hover (or
+   when switched on), 12px panels, rows in menus as rounded rectangles, and a short rise when something
+   opens. Only Save and Delete are filled. */
 * { box-sizing: border-box; }
 html { background: var(--miar-bg); }
 body {
@@ -10,26 +13,57 @@ body {
 
 .top { margin-bottom: 1.5rem; }
 h1 { margin: 0 0 4px; font: 600 28px/1.2 var(--miar-serif); }
+/* Where this page comes from: the extension's icon and name above the title. */
+.brand { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; font-size: 13px; font-weight: 500; color: var(--miar-muted); }
+.brand img { border-radius: 5px; }
 .summary { margin: 0 0 16px; color: var(--miar-muted); }
-.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+/* The header bar: search, then Export and Backup, like the reader's toolbar. */
+.actions {
+  display: flex; align-items: center; gap: 2px; padding: 4px 4px 4px 14px;
+  background: var(--miar-panel); border: 1px solid var(--miar-rule); border-radius: 999px;
+  box-shadow: 0 4px 18px rgb(0 0 0 / 0.06);
+}
+.actions:focus-within { border-color: var(--miar-muted); }
+.search-icon { flex: none; color: var(--miar-muted); }
+.divider { flex: none; width: 1px; height: 18px; margin: 0 4px; background: var(--miar-rule); }
+.buttons { display: flex; gap: 2px; }
 input[type="search"] {
-  flex: 1 1 14rem; min-width: 0; height: 36px; padding: 0 12px;
-  font: inherit; color: var(--miar-fg); background: var(--miar-panel);
-  border: 1px solid var(--miar-rule); border-radius: 8px;
+  flex: 1 1 10rem; min-width: 0; height: 32px; padding: 0 10px;
+  font: inherit; color: var(--miar-fg); background: none; border: 0; outline: none;
 }
-input[type="search"]:focus { outline: 2px solid var(--miar-link); outline-offset: -1px; }
+@media (max-width: 30rem) { .actions { flex-wrap: wrap; border-radius: 18px; } .actions .divider { display: none; } }
 button {
-  height: 36px; padding: 0 12px; font: inherit; font-size: 14px; cursor: pointer;
-  color: var(--miar-fg); background: var(--miar-panel);
-  border: 1px solid var(--miar-rule); border-radius: 8px;
+  height: 32px; padding: 0 12px; font: inherit; font-size: 14px; cursor: pointer;
+  color: var(--miar-fg); background: none; border: 0; border-radius: 999px;
 }
-button:hover, button:focus-visible { border-color: var(--miar-muted); }
-button:disabled { opacity: 0.45; cursor: default; border-color: var(--miar-rule); }
+button:hover, button:focus-visible { background: var(--miar-rule); }
+button:focus-visible { outline: 2px solid var(--miar-link); outline-offset: 1px; }
+button:disabled { opacity: 0.45; cursor: default; background: none; }
 .status { min-height: 1.5em; margin: 10px 0 0; color: var(--miar-muted); font-size: 14px; }
-.status button { height: auto; padding: 0 4px; border: 0; background: none; color: var(--miar-link); font-weight: 600; }
+.status button, .status button:hover { height: auto; padding: 0 4px; border: 0; background: none; color: var(--miar-link); font-weight: 600; }
+.status button:hover { text-decoration: underline; }
 
 .empty { padding: 3rem 0; color: var(--miar-muted); text-align: center; }
+
+/* Welcome, when there are no highlights yet. The header keeps only Import. */
+.empty-list #search, .empty-list .export, .empty-list .search-icon, .empty-list .actions > .divider { display: none; }
+.empty-list .actions { display: inline-flex; padding-left: 4px; }
+.welcome { padding: 1.75rem 0 1rem; border-top: 1px solid var(--miar-rule); }
+.welcome h2 { margin: 0 0 6px; font: 600 22px/1.3 var(--miar-serif); }
+.welcome p { margin: 0 0 18px; color: var(--miar-muted); max-width: 34rem; }
+.go {
+  display: inline-flex; align-items: center; height: 42px; padding: 0 20px; border-radius: 999px;
+  background: var(--miar-link); color: var(--miar-bg); font-weight: 600; text-decoration: none;
+}
+.go::after { content: "→"; margin-left: 8px; }
+.go:hover, .go:focus-visible { filter: brightness(1.08); }
+.go:focus-visible { outline: 2px solid var(--miar-link); outline-offset: 2px; }
+.steps { margin: 24px 0 18px; padding-left: 1.4em; display: grid; gap: 8px; max-width: 34rem; }
+.steps kbd {
+  font: 12px/1 system-ui, -apple-system, sans-serif; padding: 2px 5px; border-radius: 4px;
+  border: 1px solid var(--miar-rule); background: var(--miar-panel);
+}
+.welcome p.welcome-note { margin: 0; font-size: 13px; }
 
 .work { padding: 1.25rem 0; border-top: 1px solid var(--miar-rule); }
 .work-head { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; }
@@ -37,7 +71,45 @@ button:disabled { opacity: 0.45; cursor: default; border-color: var(--miar-rule)
 .work h2 a { color: var(--miar-fg); text-decoration: none; }
 .work h2 a:hover { color: var(--miar-link); text-decoration: underline; }
 .work-url { margin: 2px 0 0; font-size: 13px; color: var(--miar-muted); overflow-wrap: anywhere; }
-.work-delete { flex: none; height: 28px; font-size: 13px; color: var(--miar-muted); }
+
+.work-title { flex: 1; min-width: 0; }
+
+/* Folding a text to its heading: an arrow before the title, and the count instead of the highlights. */
+.fold { flex: none; align-self: flex-start; width: 28px; height: 28px; margin: 0 -2px 0 -34px; padding: 0; border: 0; background: none; }
+.fold-arrow {
+  display: block; width: 8px; height: 8px; margin: 0 auto; border: solid var(--miar-muted); border-width: 0 1.6px 1.6px 0;
+  transform: translateY(-2px) rotate(45deg); transition: transform 0.16s ease;
+}
+.folded .fold-arrow { transform: rotate(-45deg); }
+.fold:disabled { opacity: 0.3; }
+.work-count { display: none; margin: 4px 0 0; font-size: 13px; color: var(--miar-muted); }
+.folded .work-count { display: block; }
+.folded .quotes, .folded .chapters { display: none; }
+
+/* A work: its chapters under their own headings, a step in from the work's title. */
+.chapter { margin: 18px 0 0; }
+.chapter-head { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; }
+.chapter h3 { margin: 0; font: 600 16px/1.35 var(--miar-serif); }
+.chapter h3 a { color: var(--miar-fg); text-decoration: none; }
+.chapter h3 a:hover { color: var(--miar-link); text-decoration: underline; }
+.chapter .quotes { margin-top: 8px; }
+
+/* Renaming */
+.rename-field { position: relative; display: grid; gap: 4px; margin: 0 0 10px; font-size: 13px; color: var(--miar-muted); }
+/* Names already in the library, under the field being typed in. */
+.menu-list.suggest-list { top: calc(100% + 4px); left: 0; right: 0; width: auto; z-index: 5; }
+.suggest-list .suggest-item { display: block; height: auto; padding: 7px 12px; font-size: 14px; color: var(--miar-fg); }
+.suggest-list .suggest-item.active { background: var(--miar-rule); }
+.rename-input {
+  display: block; width: 100%; height: 38px; margin: 0; padding: 0 14px;
+  font: inherit; color: var(--miar-fg); background: var(--miar-bg);
+  border: 1px solid var(--miar-rule); border-radius: 999px;
+}
+.rename-input:focus { outline: 2px solid var(--miar-link); outline-offset: -1px; }
+dialog p.rename-note { margin: 0 0 16px; font-size: 13px; }
+dialog #rename-original { margin: 0 0 12px; overflow-wrap: anywhere; }
+.quiet { margin-right: auto; border-color: transparent; background: none; color: var(--miar-muted); }
+@media (max-width: 52rem) { .fold { margin-left: -6px; } }
 
 .quotes { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 12px; }
 .quote blockquote {
@@ -45,27 +117,111 @@ button:disabled { opacity: 0.45; cursor: default; border-color: var(--miar-rule)
   font: 17px/1.55 var(--miar-serif);
 }
 .quote blockquote[dir="rtl"], .quote blockquote:dir(rtl) { padding: 2px 14px 2px 0; border-left: 0; border-right: 3px solid var(--miar-mark-line); }
-.meta { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin: 4px 0 0 17px; font-size: 13px; color: var(--miar-muted); }
-.meta a { color: var(--miar-link); }
-.meta button { height: auto; padding: 0; border: 0; background: none; color: var(--miar-muted); font-size: 13px; text-decoration: underline; }
-.meta button:hover { color: var(--miar-link); }
+.meta { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin: 6px 0 0 17px; font-size: 13px; color: var(--miar-muted); }
+.meta a { color: var(--miar-link); text-decoration: none; }
+.meta a:hover { text-decoration: underline; }
+.meta .more { width: 28px; height: 24px; margin-left: -8px; }
 .missing { color: var(--miar-link); font-weight: 600; }
 
+/* "⋯" buttons: a round grey pill on hover, like the reader's toolbar. Their menus use .menu-list. */
+.more { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 28px; padding: 0; border: 0; background: none; color: var(--miar-muted); }
+.more:hover, .more:focus-visible, .more[aria-expanded="true"] { background: var(--miar-rule); color: var(--miar-fg); }
+.head-actions { flex: none; display: flex; align-items: center; gap: 2px; }
+.head-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px 0 9px; border: 0; background: none; font-size: 13px; color: var(--miar-muted); }
+.head-btn:hover, .head-btn:focus-visible { background: var(--miar-rule); color: var(--miar-fg); }
+.row-menu { top: auto; right: auto; width: max-content; min-width: 11rem; z-index: 20; }
+.menu-list a { display: block; padding: 8px 10px; border-radius: 8px; color: var(--miar-fg); text-decoration: none; font-size: 14px; }
+.menu-list a:hover, .menu-list a:focus-visible { background: var(--miar-rule); outline: none; }
+.row-menu button { display: block; font-size: 14px; }
+.menu-list .danger-item { color: #b42318; }
+html[data-miar-theme="dark"] .menu-list .danger-item { color: #f08a7a; }
+
+/* Notes: a small card under the quote they belong to, like the note card in the reader. Click to edit. */
+.note {
+  position: relative; display: block; width: auto; max-width: 100%; height: auto; margin: 10px 0 0 17px; padding: 8px 14px 9px 36px;
+  text-align: left; font: 14.5px/1.5 system-ui, -apple-system, sans-serif; color: var(--miar-fg);
+  background: var(--miar-panel); border: 1px solid var(--miar-rule); border-radius: 12px; cursor: text;
+}
+.note:hover, .note:focus-visible { background: var(--miar-panel); border-color: var(--miar-muted); }
+.note::before {
+  content: ""; position: absolute; left: 13px; top: 11px; width: 15px; height: 15px; background: var(--miar-muted);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 2.5h10v8l-3 3H3z' fill='none' stroke='black' stroke-width='1.4' stroke-linejoin='round'/%3E%3Cpath d='M5.5 6h5M5.5 8.5h3.5' stroke='black' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 2.5h10v8l-3 3H3z' fill='none' stroke='black' stroke-width='1.4' stroke-linejoin='round'/%3E%3Cpath d='M5.5 6h5M5.5 8.5h3.5' stroke='black' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.note[dir="rtl"], .note:dir(rtl) { text-align: right; }
+.note-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-edit { margin: 8px 0 0 17px; }
+.note-text {
+  display: block; width: 100%; min-height: 72px; padding: 8px 10px; resize: vertical;
+  font: inherit; color: var(--miar-fg); background: var(--miar-panel);
+  border: 1px solid var(--miar-rule); border-radius: 8px;
+}
+.note-text:focus { outline: 2px solid var(--miar-link); outline-offset: -1px; }
+.note-buttons { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+/* Tags: a typed line under the note, tags used before as small pills to click, and on each quote's line
+   the tags as grey pills (click one to show only highlights with that tag). */
+.tag-text {
+  display: block; width: 100%; height: 34px; margin: 6px 0 0; padding: 0 14px; font: inherit; font-size: 14px;
+  color: var(--miar-fg); background: var(--miar-panel); border: 1px solid var(--miar-rule); border-radius: 999px;
+}
+.tag-text:focus { outline: 2px solid var(--miar-link); outline-offset: -1px; }
+.tag-suggestions { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 0; }
+button.tag-suggest, .meta button.tag {
+  height: auto; padding: 2px 9px; border-radius: 999px; background: var(--miar-rule); color: var(--miar-fg); font-size: 12px; line-height: 1.4;
+}
+button.tag-suggest::before { content: "+ "; opacity: 0.6; }
+button.tag-suggest:hover, button.tag-suggest:focus-visible, .meta button.tag:hover, .meta button.tag:focus-visible { background: var(--miar-muted); color: var(--miar-panel); }
+.note-buttons button { height: 32px; }
+
+/* Colours: each quote's border, and the dots on chips and in the naming dialog. */
+[data-color="yellow"] { --line: var(--miar-mark-yellow-line); }
+[data-color="green"] { --line: var(--miar-mark-green-line); }
+[data-color="orange"] { --line: var(--miar-mark-orange-line); }
+[data-color="pink"] { --line: var(--miar-mark-pink-line); }
+[data-color="purple"] { --line: var(--miar-mark-purple-line); }
+.quote blockquote, dialog blockquote { border-color: var(--line, var(--miar-mark-line)) !important; }
+.color-name { display: inline-flex; align-items: center; gap: 5px; }
+.color-name::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+
+.filters { display: grid; gap: 4px; margin: 12px 0 0; }
+.filter-group { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+.filters-label { min-width: 3.6rem; margin-right: 2px; font-size: 13px; color: var(--miar-muted); }
+.chip.tag-filter { padding-left: 11px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 9px; font-size: 13px; }
+/* A chip that is on: the grey pill stays, like the selected theme in the reader's toolbar. */
+.chip[aria-pressed="true"] { background: var(--miar-rule); font-weight: 600; }
+.chip-count { color: var(--miar-muted); font-variant-numeric: tabular-nums; }
+.chip-dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--line); }
+.chip-link, .chip-link:hover { height: 30px; padding: 0 6px; background: none; color: var(--miar-link); font-size: 13px; }
+.chip-link:hover { text-decoration: underline; }
+
+.name-fields { display: grid; gap: 8px; margin: 0 0 18px; }
+.name-row { display: grid; grid-template-columns: 12px 4.5rem 1fr; gap: 10px; align-items: center; font-size: 14px; }
+.name-row input {
+  min-width: 0; height: 34px; padding: 0 10px; font: inherit; color: var(--miar-fg); background: var(--miar-bg);
+  border: 1px solid var(--miar-rule); border-radius: 8px;
+}
+.name-row input:focus { outline: 2px solid var(--miar-link); outline-offset: -1px; }
+.primary { padding: 0 16px; color: var(--miar-bg); background: var(--miar-link); border-color: var(--miar-link); font-weight: 600; }
+.primary:hover, .primary:focus-visible { filter: brightness(1.08); background: var(--miar-link); border-color: var(--miar-link); }
+
 /* Export menu */
-.export { position: relative; }
-.export-menu {
+.menu-wrap { position: relative; }
+.menu-list {
   position: absolute; top: calc(100% + 6px); right: 0; z-index: 10;
   display: grid; gap: 2px; width: 19rem; padding: 6px;
-  background: var(--miar-panel); border: 1px solid var(--miar-rule); border-radius: 10px;
+  background: var(--miar-panel); border: 1px solid var(--miar-rule); border-radius: 12px;
   box-shadow: 0 8px 28px rgb(0 0 0 / 0.16);
+  animation: rise 0.14s ease-out;
 }
-.export-menu button {
+.menu-list button {
   display: grid; gap: 2px; height: auto; padding: 8px 10px; text-align: left;
-  border: 0; border-radius: 6px; background: none;
+  border: 0; border-radius: 8px; background: none;
 }
-.export-menu button:hover, .export-menu button:focus-visible { background: var(--miar-rule); outline: none; }
-.export-menu b { font-weight: 600; }
-.export-menu span { font-size: 13px; color: var(--miar-muted); }
+.menu-list button:hover, .menu-list button:focus-visible { background: var(--miar-rule); outline: none; }
+.menu-list button:disabled { background: none; }
+.menu-list b { font-weight: 600; }
+.menu-list span { font-size: 13px; color: var(--miar-muted); }
 
 /* Confirmation before deleting */
 dialog {
@@ -74,7 +230,9 @@ dialog {
   border: 1px solid var(--miar-rule); border-radius: 12px;
   box-shadow: 0 16px 48px rgb(0 0 0 / 0.25);
 }
+dialog[open] { animation: rise 0.16s ease-out; }
 dialog::backdrop { background: rgb(0 0 0 / 0.35); }
+dialog[open]::backdrop { animation: fade 0.16s ease-out; }
 dialog h2 { margin: 0 0 10px; font: 600 18px/1.35 system-ui, -apple-system, sans-serif; }
 dialog p { margin: 0 0 18px; color: var(--miar-muted); font-size: 14px; }
 dialog blockquote {
@@ -83,8 +241,18 @@ dialog blockquote {
   display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
 }
 .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; }
-.danger { color: #fff; background: #b42318; border-color: #b42318; font-weight: 600; }
+.danger { padding: 0 16px; color: #fff; background: #b42318; border-color: #b42318; font-weight: 600; }
 .danger:hover, .danger:focus-visible { background: #912018; border-color: #912018; }
+
+.note-edit { animation: unfold 0.16s ease-out; }
+.status:not(:empty) { animation: fade 0.2s ease-out; }
+
+@keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes unfold { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
 
 /* Print or save as PDF: the list only, black on white, whatever the theme. */
 .print-note { display: none; }
@@ -92,9 +260,15 @@ dialog blockquote {
   html[data-miar-theme] {
     --miar-bg: #fff; --miar-fg: #000; --miar-muted: #555; --miar-link: #000; --miar-rule: #ccc; --miar-panel: #fff;
     --miar-mark-line: #e6b422;
+    --miar-mark-yellow-line: #e6b422; --miar-mark-green-line: #4f9d45; --miar-mark-orange-line: #e07b24;
+    --miar-mark-pink-line: #d9577f; --miar-mark-purple-line: #8a63d2;
   }
   body { max-width: none; padding: 0; }
-  .actions, .status, .summary, .work-delete, .meta, dialog { display: none !important; }
+  .actions, .filters, .status, .summary, .more, .head-btn, .open-link, .fold, dialog { display: none !important; }
+  .folded .quotes, .folded .chapters { display: block !important; }
+  .work-count { display: none !important; }
+  /* Of each quote's details, only the colour's name is printed. */
+  .meta > :not(.color-name):not(.tag) { display: none !important; }
   .print-note { display: block; margin: 0 0 8px; color: var(--miar-muted); font-size: 12px; }
   .work { break-inside: auto; }
   .work-head { break-after: avoid; }

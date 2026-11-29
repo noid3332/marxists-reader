@@ -6,8 +6,19 @@ html[data-miar-theme] {
   --miar-link: #9b1c1c;
   --miar-rule: #e3e1da;
   --miar-panel: #ffffff;
-  --miar-mark: rgb(255 221 87 / 0.5);
+  --miar-mark: rgb(247 200 60 / 0.6);
   --miar-mark-line: #e6b422;
+  /* Highlight colours: a fill (as drawn on the page) and a line (swatches, borders) for each. */
+  --miar-mark-yellow: rgb(247 200 60 / 0.6);
+  --miar-mark-yellow-line: #e6b422;
+  --miar-mark-green: rgb(120 195 95 / 0.55);
+  --miar-mark-green-line: #4f9d45;
+  --miar-mark-orange: rgb(245 150 60 / 0.55);
+  --miar-mark-orange-line: #e07b24;
+  --miar-mark-pink: rgb(236 95 135 / 0.45);
+  --miar-mark-pink-line: #d9577f;
+  --miar-mark-purple: rgb(175 120 225 / 0.48);
+  --miar-mark-purple-line: #8a63d2;
   --miar-serif: "Iowan Old Style", "Charter", "Source Serif 4", "Source Serif Pro", Georgia, serif;
 }
 html[data-miar-theme="sepia"] {
@@ -17,8 +28,18 @@ html[data-miar-theme="sepia"] {
   --miar-link: #8a2b12;
   --miar-rule: #e2d6c1;
   --miar-panel: #fbf6ec;
-  --miar-mark: rgb(236 196 72 / 0.45);
+  --miar-mark: rgb(232 185 50 / 0.55);
   --miar-mark-line: #cf9f2a;
+  --miar-mark-yellow: rgb(232 185 50 / 0.55);
+  --miar-mark-yellow-line: #cf9f2a;
+  --miar-mark-green: rgb(115 180 85 / 0.5);
+  --miar-mark-green-line: #5e9548;
+  --miar-mark-orange: rgb(232 135 50 / 0.5);
+  --miar-mark-orange-line: #c46a22;
+  --miar-mark-pink: rgb(222 90 125 / 0.42);
+  --miar-mark-pink-line: #c4607a;
+  --miar-mark-purple: rgb(160 110 210 / 0.45);
+  --miar-mark-purple-line: #8466bf;
 }
 html[data-miar-theme="dark"] {
   --miar-bg: #161615;
@@ -27,8 +48,18 @@ html[data-miar-theme="dark"] {
   --miar-link: #f08a7a;
   --miar-rule: #34332f;
   --miar-panel: #22211f;
-  --miar-mark: rgb(214 170 40 / 0.32);
+  --miar-mark: rgb(214 170 40 / 0.45);
   --miar-mark-line: #c39a2e;
+  --miar-mark-yellow: rgb(214 170 40 / 0.45);
+  --miar-mark-yellow-line: #c39a2e;
+  --miar-mark-green: rgb(95 175 80 / 0.42);
+  --miar-mark-green-line: #6fb35f;
+  --miar-mark-orange: rgb(225 125 45 / 0.45);
+  --miar-mark-orange-line: #e08a45;
+  --miar-mark-pink: rgb(220 85 125 / 0.42);
+  --miar-mark-pink-line: #d6739a;
+  --miar-mark-purple: rgb(155 110 230 / 0.45);
+  --miar-mark-purple-line: #9f86e0;
   color-scheme: dark;
 }
 /* Hide the page for the moment between load and the article check, so nothing flashes. */
@@ -149,6 +180,12 @@ html.miar body :is(td, th) { padding: 0.3em 0.6em !important; border-color: var(
 /* Old layout tables often force fixed pixel widths or no-wrap cells; let them shrink to the column. */
 html.miar body :is(table, td, th, col) { min-width: 0 !important; }
 html.miar body td[width], html.miar body th[width] { width: auto !important; }
+/* Data tables (layout tables are marked miar-layout) sit in the middle of the column, with more room
+   between columns and around the table. */
+html.miar body table:not(.miar-layout) { margin: 1.6em auto !important; }
+html.miar body table:not(.miar-layout) :is(td, th) { padding: 0.4em 1em !important; }
+/* Pictures and graphs on a line of their own, marked miar-figure by reader.js: centred, with space around. */
+html.miar body .miar-figure { text-align: center !important; margin: 1.6em 0 !important; }
 html.miar body :is(pre, code, tt) { font-family: ui-monospace, "SF Mono", Menlo, monospace !important; font-size: 0.85em !important; }
 html.miar body pre { white-space: pre-wrap !important; }
 
@@ -183,10 +220,30 @@ html.miar body a.miar-ref {
 ::highlight(miar-place-4) { background-color: rgb(255 196 0 / 0.07); }
 
 /* Saved highlights. Only while the reader is on, so "show original" stays the untouched page.
-   The colours repeat --miar-mark, since custom properties inside ::highlight are not reliable everywhere. */
-html.miar ::highlight(miar-mark) { background-color: rgb(255 221 87 / 0.5); }
-html.miar[data-miar-theme="sepia"] ::highlight(miar-mark) { background-color: rgb(236 196 72 / 0.45); }
-html.miar[data-miar-theme="dark"] ::highlight(miar-mark) { background-color: rgb(214 170 40 / 0.32); }
+   One highlight per colour. The colours repeat the --miar-mark-* tokens, since custom properties
+   inside ::highlight are not reliable everywhere. */
+html.miar ::highlight(miar-mark-yellow) { background-color: rgb(247 200 60 / 0.6); }
+html.miar ::highlight(miar-mark-green) { background-color: rgb(120 195 95 / 0.55); }
+html.miar ::highlight(miar-mark-orange) { background-color: rgb(245 150 60 / 0.55); }
+html.miar ::highlight(miar-mark-pink) { background-color: rgb(236 95 135 / 0.45); }
+html.miar ::highlight(miar-mark-purple) { background-color: rgb(175 120 225 / 0.48); }
+html.miar[data-miar-theme="sepia"] ::highlight(miar-mark-yellow) { background-color: rgb(232 185 50 / 0.55); }
+html.miar[data-miar-theme="sepia"] ::highlight(miar-mark-green) { background-color: rgb(115 180 85 / 0.5); }
+html.miar[data-miar-theme="sepia"] ::highlight(miar-mark-orange) { background-color: rgb(232 135 50 / 0.5); }
+html.miar[data-miar-theme="sepia"] ::highlight(miar-mark-pink) { background-color: rgb(222 90 125 / 0.42); }
+html.miar[data-miar-theme="sepia"] ::highlight(miar-mark-purple) { background-color: rgb(160 110 210 / 0.45); }
+html.miar[data-miar-theme="dark"] ::highlight(miar-mark-yellow) { background-color: rgb(214 170 40 / 0.45); }
+html.miar[data-miar-theme="dark"] ::highlight(miar-mark-green) { background-color: rgb(95 175 80 / 0.42); }
+html.miar[data-miar-theme="dark"] ::highlight(miar-mark-orange) { background-color: rgb(225 125 45 / 0.45); }
+html.miar[data-miar-theme="dark"] ::highlight(miar-mark-pink) { background-color: rgb(220 85 125 / 0.42); }
+html.miar[data-miar-theme="dark"] ::highlight(miar-mark-purple) { background-color: rgb(155 110 230 / 0.45); }
+/* After "Open in text" found the highlight: the browser's text-fragment highlight (from the fallback part of
+   the link) is hidden, so the highlight's own colour shows. */
+html.miar-linked ::target-text { background-color: transparent; color: inherit; }
+
+/* Highlights with a note get a dotted underline as well. */
+html.miar ::highlight(miar-noted) { text-decoration: underline dotted rgb(0 0 0 / 0.55); text-decoration-thickness: 2px; }
+html.miar[data-miar-theme="dark"] ::highlight(miar-noted) { text-decoration: underline dotted rgb(255 255 255 / 0.6); text-decoration-thickness: 2px; }
 
 @media print {
   #miar-host { display: none !important; }
