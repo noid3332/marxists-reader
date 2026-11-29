@@ -1,7 +1,7 @@
 // Export formats for the highlights page that need no special software: plain text, formatted text
 // for pasting (HTML), a Word document (.docx), and RIS for reference managers such as Zotero. Each takes the list the page shows:
 // [{ title, url, marks: [{ exact, color, label, note }] }], where label is the colour's name, or "" if it has
-// none, and note is the highlight's note, if it has one. A chapter of a work also has work (the work's name)
+// none, note is the highlight's note and tags its tags, if it has them. A chapter of a work also has work (the work's name)
 // and workUrl; chapters of one work come one after another, and the work's name heads them once. The .docx is built here, as a small uncompressed ZIP of
 // WordprocessingML files, so the extension needs no library and no extra permission.
 (() => {
@@ -25,6 +25,7 @@
         lines.push(squash(r.exact));
         if (r.label) lines.push(`[${r.label}]`);
         if (r.note) lines.push(`Note: ${r.note}`);
+        if (r.tags?.length) lines.push(`Tags: ${r.tags.join(", ")}`);
         lines.push("");
       }
     }
@@ -52,6 +53,7 @@
         out.push(`<blockquote dir="auto">${html(squash(r.exact))}</blockquote>`);
         if (r.label) out.push(`<p dir="auto"><em>${html(r.label)}</em></p>`);
         if (r.note) out.push(`<p dir="auto">${html(r.note).replace(/\n/g, "<br>")}</p>`);
+        if (r.tags?.length) out.push(`<p dir="auto" style="color:#6a6a64">Tags: ${html(r.tags.join(", "))}</p>`);
       }
     }
     return out.join("\n");
@@ -98,6 +100,7 @@
           let note = `<blockquote><p>${html(squash(r.exact))}</p></blockquote>`;
           if (r.label) note += `<p><em>${html(r.label)}</em></p>`;
           if (r.note) note += `<p>${html(r.note.trim()).replace(/\r?\n/g, "<br>")}</p>`;
+          if (r.tags?.length) note += `<p>Tags: ${html(r.tags.join(", "))}</p>`;
           if (rec.work) note += `<p>From: ${html(one(p.title))}</p>`;
           tag("N1", note);
         }
@@ -235,9 +238,11 @@
       body.push(para("Source", p.url, { link: p.url }));
       for (const r of p.marks) {
         // With a colour name or a note under it, the quote keeps close to them.
-        body.push(para("Quote", squash(r.exact), { border: LINES[r.color] || LINES.yellow, after: r.label || r.note ? 40 : undefined }));
-        if (r.label) body.push(para("Label", r.label, { after: r.note ? 40 : undefined }));
-        if (r.note) body.push(para("Note", r.note));
+        const tags = r.tags?.length ? `Tags: ${r.tags.join(", ")}` : "";
+        body.push(para("Quote", squash(r.exact), { border: LINES[r.color] || LINES.yellow, after: r.label || r.note || tags ? 40 : undefined }));
+        if (r.label) body.push(para("Label", r.label, { after: r.note || tags ? 40 : undefined }));
+        if (r.note) body.push(para("Note", r.note, { after: tags ? 40 : undefined }));
+        if (tags) body.push(para("Label", tags));
       }
     }
 

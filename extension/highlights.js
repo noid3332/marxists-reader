@@ -32,6 +32,25 @@
   let layout = { names: {}, works: {}, separate: [] };
   let colorNames = {}; // { purple: "Definition" }
   let colorFilter = new Set(); // colours to show; empty shows all
+  let tagFilter = new Set(); // tags to show (any of them); empty shows all
+  const isFiltering = () => !!(query.trim() || colorFilter.size || tagFilter.size);
+  // Tags: short labels on a highlight, typed with commas between them. Same rules as reader.js.
+  const tagsOf = (rec) => (Array.isArray(rec?.tags) ? rec.tags.filter((t) => typeof t === "string" && t.trim()) : []);
+  function parseTags(text) {
+    const seen = new Set();
+    const out = [];
+    for (const raw of String(text).split(",")) {
+      const t = raw.trim().replace(/\s+/g, " ").slice(0, 40);
+      if (t && !seen.has(t.toLowerCase())) { seen.add(t.toLowerCase()); out.push(t); }
+    }
+    return out.slice(0, 20);
+  }
+  // Every tag in use, most used first.
+  function allTags() {
+    const count = new Map();
+    for (const p of pages) for (const r of p.marks) for (const t of tagsOf(r)) count.set(t, (count.get(t) || 0) + 1);
+    return [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }
   let query = "";
   let undo = null; // { key, recs } from the last delete
 
@@ -202,11 +221,12 @@
   const total = () => pages.reduce((n, p) => n + p.marks.length, 0);
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-  // Pages and highlights in the chosen colours and matching the search. A search matches the text, the note,
-  // the colour's name, or the title, and a match on the title keeps all of that work's highlights.
+  // Pages and highlights in the chosen colours, with any of the chosen tags, and matching the search. A search
+  // matches the text, the note, the tags, the colour's name, or the title (a match on the title keeps all of
+  // that work's highlights).
   function shown() {
     const q = query.trim().toLowerCase();
-    if (!q && !colorFilter.size) return pages;
+    if (!isFiltering()) return pages;
     const of = workIds();
     const workText = (p) => {
       if (!of.has(p.key)) return "";
@@ -218,10 +238,12 @@
     const titleMatches = (p) => [p.title, textText(p), workText(p)].some((t) => (t || "").toLowerCase().includes(q));
     const matches = (r) => squash(r.exact).toLowerCase().includes(q)
       || (r.note || "").toLowerCase().includes(q)
+      || tagsOf(r).some((t) => t.toLowerCase().includes(q))
       || (colorNames[colorOf(r)] || "").toLowerCase().includes(q);
     return pages
       .map((p) => {
-        const marks = colorFilter.size ? p.marks.filter((r) => colorFilter.has(colorOf(r))) : p.marks;
+        const marks = p.marks.filter((r) => (!colorFilter.size || colorFilter.has(colorOf(r)))
+          && (!tagFilter.size || tagsOf(r).some((t) => tagFilter.has(t))));
         return { ...p, marks: !q || titleMatches(p) ? marks : marks.filter(matches) };
       })
       .filter((p) => p.marks.length);
@@ -258,7 +280,7 @@
     const visible = list.reduce((k, p) => k + p.marks.length, 0);
     $("summary").textContent = !n
       ? ""
-      : query.trim() || colorFilter.size
+      : isFiltering()
         ? `Showing ${visible} of ${plural(n, "highlight", "highlights")}`
         : `${plural(n, "highlight", "highlights")} in ${plural(arrange(pages).length, "text", "texts")}`;
     $("export-btn").disabled = !visible;
@@ -273,7 +295,7 @@
       return;
     }
     if (!list.length) {
-      main.replaceChildren(el("p", { class: "empty", text: query.trim() ? "No highlights match your search." : "No highlights in the chosen colours." }));
+      main.replaceChildren(el("p", { class: "empty", text: query.trim() ? "No highlights match your search." : "No highlights with the chosen colours and tags." }));
       return;
     }
     main.replaceChildren(...arrange(list).map((e) => (e.type === "work" ? renderGroup(e) : renderText(e.page))));
@@ -362,7 +384,7 @@
 
   // The arrow that folds a section (a text or a work) to its heading. `body` is what it hides.
   function foldButton(section, body, key, label) {
-    const filtering = !!(query.trim() || colorFilter.size);
+    const filtering = isFiltering();
     const isFolded = !filtering && folded.has(key);
     section.classList.toggle("folded", isFolded);
     const fold = el("button", {
@@ -481,6 +503,7 @@
     $("rename-original").textContent = `Original: ${original}`;
     $("rename-label").textContent = "Name";
     $("rename-author-row").hidden = true;
+    renameSuggest = { authors: [], titles: [] };
     const input = $("rename-input");
     input.value = current;
     $("rename-reset").hidden = current === original;
@@ -496,9 +519,66 @@
     }, { once: true });
   }
 
+  // Suggestions in the rename dialog: authors and titles already in the library, so a new work by an author
+  // you have can take the same spelling. Filled when the dialog opens; chapters get none.
+  let renameSuggest = { authors: [], titles: [] };
+  function libraryNames() {
+    const authors = new Map();
+    const titles = new Set();
+    for (const e of arrange(pages)) {
+      const info = e.type === "work" ? workInfo(e.id, e.pages) : textInfo(e.page);
+      if (info.author) authors.set(info.author, (authors.get(info.author) || 0) + 1);
+      if (info.title) titles.add(info.title);
+    }
+    return { authors: [...authors].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([a]) => a), titles: [...titles] };
+  }
+
+  // A short list under a text field of matching options (up to six). Arrow keys and Enter, or a click, pick
+  // one. It opens as you type, or on clicking into the field while it is empty.
+  function attachSuggest(input, getOptions) {
+    const list = el("div", { class: "menu-list suggest-list", role: "listbox" });
+    list.hidden = true;
+    input.after(list);
+    let items = [];
+    let active = -1;
+    const mark = () => [...list.children].forEach((b, i) => b.classList.toggle("active", i === active));
+    const pick = (o) => { input.value = o; list.hidden = true; input.focus(); };
+    const update = (onFocus = false) => {
+      const v = input.value.trim().toLowerCase();
+      items = onFocus && v ? [] : getOptions().filter((o) => o.toLowerCase() !== v && (!v || o.toLowerCase().includes(v))).slice(0, 6);
+      active = -1;
+      list.replaceChildren(...items.map((o) => {
+        const b = el("button", { type: "button", role: "option", class: "suggest-item", text: o, onclick: () => pick(o) });
+        b.addEventListener("mousedown", (e) => e.preventDefault()); // keep the focus in the field
+        return b;
+      }));
+      list.hidden = !items.length;
+    };
+    input.addEventListener("input", () => update());
+    input.addEventListener("focus", () => update(true));
+    input.addEventListener("blur", () => { list.hidden = true; });
+    input.addEventListener("keydown", (e) => {
+      if (list.hidden) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        active = (active + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+        mark();
+      } else if (e.key === "Enter" && active >= 0) {
+        e.preventDefault();
+        pick(items[active]);
+      } else if (e.key === "Escape") {
+        e.preventDefault(); // close the list, not the dialog
+        list.hidden = true;
+      }
+    });
+  }
+  attachSuggest($("rename-input"), () => renameSuggest.titles);
+  attachSuggest($("rename-author"), () => renameSuggest.authors);
+
   // The title and author of a work or a standalone text. Saving what the page title gives (or an empty
   // title) goes back to it.
   function renameWork(id, info, original, what = "work") {
+    renameSuggest = libraryNames();
     const d = $("rename");
     $("rename-title").textContent = `Rename this ${what}`;
     $("rename-original").textContent = `${what === "work" ? "From the page titles" : "Page title"}: ${original}`;
@@ -529,11 +609,14 @@
     const meta = el("div", { class: "meta" });
     if (r.created) meta.append(el("time", { datetime: new Date(r.created).toISOString(), text: new Date(r.created).toLocaleDateString() }));
     if (colorNames[colorOf(r)]) meta.append(el("span", { class: "color-name", "data-color": colorOf(r), text: colorNames[colorOf(r)] }));
+    for (const t of tagsOf(r)) {
+      meta.append(el("button", { type: "button", class: "tag", text: t, title: tagFilter.has(t) ? `Stop showing only “${t}”` : `Show only highlights tagged “${t}”`, onclick: () => toggleTag(t) }));
+    }
     if (r.missing) meta.append(el("span", { class: "missing", text: "Not found on the page any more", title: "The page changed since this was highlighted, so it can't be shown there" }));
     meta.append(
       el("a", { class: "open-link", href: fragmentUrl(p.url, r.exact, r.id), text: "Open in text" }),
       moreButton("More for this highlight", () => [
-        { text: r.note ? "Edit note" : "Add note", cls: "menu-note", run: () => editNote(li, p.key, r) },
+        { text: r.note || tagsOf(r).length ? "Edit note and tags" : "Add note or tags", cls: "menu-note", run: () => editNote(li, p.key, r) },
         {
           text: "Delete highlight", cls: "menu-delete", danger: true,
           run: async () => {
@@ -563,22 +646,41 @@
     if (li.querySelector(".note-edit")) return;
     const box = el("textarea", { class: "note-text", maxlength: "5000", rows: "3", dir: "auto", placeholder: "Write a note", "aria-label": "Note on this highlight" });
     box.value = r.note || "";
+    const tagBox = el("input", { type: "text", class: "tag-text", maxlength: "400", dir: "auto", placeholder: "Tags, separated by commas", "aria-label": "Tags for this highlight, separated by commas" });
+    tagBox.value = tagsOf(r).join(", ");
+    const suggest = el("div", { class: "tag-suggestions", "aria-label": "Tags used before" });
+    // Tags used before that match what is typed after the last comma; clicking one completes it.
+    const offer = () => {
+      const value = tagBox.value;
+      const head = value.slice(0, value.lastIndexOf(",") + 1);
+      const typed = value.slice(head.length).trim().toLowerCase();
+      const have = new Set(parseTags(head).map((t) => t.toLowerCase()));
+      const options = allTags().map(([t]) => t)
+        .filter((t) => !have.has(t.toLowerCase()) && t.toLowerCase() !== typed && (!typed || t.toLowerCase().includes(typed))).slice(0, 8);
+      suggest.replaceChildren(...options.map((t) => el("button", {
+        type: "button", class: "tag-suggest", text: t,
+        onclick: () => { tagBox.value = `${head}${head ? " " : ""}${t}, `; tagBox.focus(); offer(); },
+      })));
+      suggest.hidden = !options.length;
+    };
+    tagBox.addEventListener("input", offer);
+    tagBox.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); form.requestSubmit(); } });
     const close = () => { form.remove(); if (shown) shown.hidden = false; li.querySelector(".meta").hidden = false; };
     const form = el("form", {
       class: "note-edit",
       onsubmit: async (e) => {
         e.preventDefault();
-        await setNote(key, r.id, box.value);
+        await setNote(key, r.id, box.value, parseTags(tagBox.value));
         close();
       },
-    }, box, el("div", { class: "note-buttons" },
+    }, box, tagBox, suggest, el("div", { class: "note-buttons" },
       // Deletes just the note; the highlight stays. Only for a note that is already saved.
       ...(r.note ? [el("button", {
         type: "button", class: "quiet delete-note", text: "Delete note",
         onclick: async () => { await setNote(key, r.id, ""); close(); },
       })] : []),
       el("button", { type: "button", text: "Cancel", onclick: close }),
-      el("button", { type: "submit", class: "primary", text: "Save note" })));
+      el("button", { type: "submit", class: "primary", text: "Save" })));
     form.addEventListener("keydown", (e) => {
       if (e.key === "Escape") { e.preventDefault(); close(); }
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); form.requestSubmit(); }
@@ -587,6 +689,7 @@
     if (shown) shown.hidden = true;
     li.querySelector(".meta").hidden = true;
     li.querySelector("blockquote").after(form);
+    offer();
     box.focus();
     box.setSelectionRange(box.value.length, box.value.length);
   }
@@ -621,8 +724,25 @@
         render();
       },
     }, el("span", { class: "chip-dot", "aria-hidden": "true" }), el("span", { text: colorName(c.id) }), el("span", { class: "chip-count", text: String(counts.get(c.id)) })));
-    box.replaceChildren(el("span", { class: "filters-label", text: "Colours" }), ...chips,
-      el("button", { type: "button", class: "chip-link", text: "Name colours", onclick: nameColors }));
+    const tags = allTags();
+    for (const t of tagFilter) if (!tags.some(([x]) => x === t)) tagFilter.delete(t);
+    const groups = [el("div", { class: "filter-group" }, el("span", { class: "filters-label", text: "Colours" }), ...chips,
+      el("button", { type: "button", class: "chip-link", text: "Name colours", onclick: nameColors }))];
+    if (tags.length) {
+      groups.push(el("div", { class: "filter-group" }, el("span", { class: "filters-label", text: "Tags" }),
+        ...tags.map(([t, n]) => el("button", {
+          type: "button", class: "chip tag-filter", "data-tag": t, "aria-pressed": String(tagFilter.has(t)),
+          title: tagFilter.has(t) ? `Stop showing only “${t}”` : `Show highlights tagged “${t}”`,
+          onclick: () => toggleTag(t),
+        }, el("span", { text: t }), el("span", { class: "chip-count", text: String(n) })))));
+    }
+    box.replaceChildren(...groups);
+  }
+
+  function toggleTag(t) {
+    if (tagFilter.has(t)) tagFilter.delete(t);
+    else tagFilter.add(t);
+    render();
   }
 
   // A name for each colour, such as "Definition" for purple. Saved for every text, and shown in the reader too.
@@ -654,16 +774,19 @@
     status(`Deleted ${plural(recs.length, "highlight", "highlights")}.`, { label: "Undo", run: restore });
   }
 
-  async function setNote(key, id, text) {
+  // Save a highlight's note, and its tags when given (tags left out: unchanged).
+  async function setNote(key, id, text, tags = null) {
     const note = String(text).trim().slice(0, 5000);
     const cur = (await api.storage.local.get(key))[key] || [];
     const next = cur.map((r) => {
       if (r?.id !== id) return r;
       const { note: _old, ...rest } = r;
-      return note ? { ...rest, note } : rest;
+      const out = note ? { ...rest, note } : rest;
+      if (tags !== null) { delete out.tags; if (tags.length) out.tags = tags; }
+      return out;
     });
     await api.storage.local.set({ [key]: next });
-    status(note ? "Saved the note." : "Removed the note.");
+    status(tags === null ? (note ? "Saved the note." : "Removed the note.") : "Saved.");
   }
 
   async function restore() {
@@ -717,6 +840,8 @@
         lines.push(`> ${squash(r.exact)}`, "");
         if (r.label) lines.push(`*${r.label.replace(/([\\*_])/g, "\\$1")}*`, "");
         if (r.note) lines.push(r.note.replace(/\n/g, "  \n"), ""); // two spaces keep a line break in Markdown
+        // Tags as #tags, which Obsidian and other notes apps read; spaces become hyphens, since a tag can't have one.
+        if (tagsOf(r).length) lines.push(tagsOf(r).map((t) => `#${t.replace(/\s+/g, "-").replace(/[#,]/g, "")}`).join(" "), "");
       }
     }
     return lines.join("\n");

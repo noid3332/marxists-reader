@@ -43,6 +43,17 @@
   const MARK_CONTEXT = 32; // characters kept on each side, to find the passage again if the page changes
   const NOTED = "miar-noted"; // a second highlight over highlights that have a note: a dotted underline
   const NOTE_MAX = 5000; // characters in a note
+  // Tags: short labels on a highlight, typed with commas between them. Same rules in highlights.js.
+  const tagsOf = (rec) => (Array.isArray(rec?.tags) ? rec.tags.filter((t) => typeof t === "string" && t.trim()) : []);
+  function parseTags(text) {
+    const seen = new Set();
+    const out = [];
+    for (const raw of String(text).split(",")) {
+      const t = raw.trim().replace(/\s+/g, " ").slice(0, 40);
+      if (t && !seen.has(t.toLowerCase())) { seen.add(t.toLowerCase()); out.push(t); }
+    }
+    return out.slice(0, 20);
+  }
   const SKIP_TEXT = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TEXTAREA)$/;
 
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
@@ -694,6 +705,7 @@
     root.dataset.miarMarks = String(marks.length);
     root.dataset.miarMarkColors = counts.join(",");
     root.dataset.miarNotes = String(noted.length);
+    root.dataset.miarTagged = String(marks.filter((m) => tagsOf(m.rec).length).length);
     hideNotePop(); // what it showed may have changed
   }
 
@@ -725,6 +737,8 @@
     const mark = makeMark(start, end, color);
     const notes = hit.map((m) => m.rec.note).filter(Boolean);
     if (notes.length) mark.rec.note = notes.join("\n\n").slice(0, NOTE_MAX);
+    const tags = parseTags(hit.flatMap((m) => tagsOf(m.rec)).join(","));
+    if (tags.length) mark.rec.tags = tags;
     marks.push(mark);
     marks.sort((a, b) => a.start - b.start);
     paintMarks();
@@ -746,11 +760,14 @@
     storeMarks();
   }
 
-  function setNote(mark, text) {
+  // Save a highlight's note and tags (tags left out: unchanged). Stores only if something changed.
+  function setNote(mark, text, tags = null) {
     const note = String(text).trim().slice(0, NOTE_MAX);
-    if ((mark.rec.note || "") === note) return;
-    if (note) mark.rec.note = note;
-    else delete mark.rec.note;
+    const noteChanged = (mark.rec.note || "") !== note;
+    const tagsChanged = tags !== null && tags.join("\n") !== tagsOf(mark.rec).join("\n");
+    if (!noteChanged && !tagsChanged) return;
+    if (noteChanged) { if (note) mark.rec.note = note; else delete mark.rec.note; }
+    if (tagsChanged) { if (tags.length) mark.rec.tags = tags; else delete mark.rec.tags; }
     paintMarks();
     storeMarks();
   }
@@ -847,7 +864,7 @@
     hoverFrame = requestAnimationFrame(() => {
       hoverFrame = 0;
       if (path.includes(ui.notePop)) { clearTimeout(hoverTimer); hoverOnPop = true; return; }
-      const noted = marks.filter((m) => m.rec.note);
+      const noted = marks.filter((m) => m.rec.note || tagsOf(m.rec).length);
       const hit = buttons || !settings.enabled || path.includes(ui.host) ? null : markAt(x, y, noted);
       const mark = hit?.mark || null;
       if (mark === hoverMark && !hoverOnPop) return;
@@ -860,14 +877,30 @@
 
   function showNotePop(mark, rect, x) {
     // Not while the menu is open on the same highlight, where the note can be edited.
-    if (!ui || !mark.rec.note || !marks.includes(mark) || markState?.remove === mark) return;
+    const tags = tagsOf(mark.rec);
+    if (!ui || (!mark.rec.note && !tags.length) || !marks.includes(mark) || markState?.remove === mark) return;
     const pop = ui.notePop;
-    ui.notePopBody.textContent = mark.rec.note;
-    // The colour's name under the note, when the colour has been given one (like "Definition").
+    ui.notePopBody.hidden = !mark.rec.note;
+    ui.notePopBody.textContent = mark.rec.note || "";
+    // Under the note: the colour's name, when the colour has been given one (like "Definition"), and the tags.
     const color = colorOf(mark.rec);
-    ui.notePopTag.hidden = !colorNames[color];
-    ui.notePopTag.textContent = colorNames[color] || "";
-    ui.notePopTag.style.setProperty("--line", `var(--miar-mark-${color}-line)`);
+    const foot = [];
+    if (colorNames[color]) {
+      const c = document.createElement("span");
+      c.className = "pop-color";
+      c.textContent = colorNames[color];
+      c.style.setProperty("--line", `var(--miar-mark-${color}-line)`);
+      foot.push(c);
+    }
+    for (const t of tags) {
+      const chip = document.createElement("span");
+      chip.className = "pop-tag";
+      chip.textContent = t;
+      foot.push(chip);
+    }
+    ui.notePopTag.replaceChildren(...foot);
+    ui.notePopTag.hidden = !foot.length;
+    ui.notePopTag.classList.toggle("alone", !mark.rec.note);
     showEl(pop);
     pop.scrollTop = 0;
     const w = pop.offsetWidth;
@@ -958,7 +991,7 @@
     ui.markBtn.hidden = !state.remove;
     ui.markBtn.title = `Remove the highlight${state.remove?.rec.note ? " and its note" : ""} (${MARK_SHORTCUT})`;
     const note = state.remove?.rec.note || "";
-    ui.markNoteBtn.title = state.remove ? (note ? "Edit the note" : "Add a note") : "Highlight and add a note";
+    ui.markNoteBtn.title = state.remove ? (note || tagsOf(state.remove.rec).length ? "Edit the note and tags" : "Add a note or tags") : "Highlight and add a note or tags";
     showNoteEditor(false);
     showEl(ui.mark);
     placeMarkMenu();
@@ -1009,6 +1042,8 @@
     ui.markBtn.hidden = false;
     ui.markBtn.title = "Remove the highlight and its note";
     showNoteEditor(true, mark.rec.note || "");
+    ui.markTags.value = tagsOf(mark.rec).join(", ");
+    loadAllTags().then(() => { renderTagSuggest(); placeMarkMenu(); });
     fitNote(); // again, now that the box is showing
     placeMarkMenu();
     ui.markText.focus();
@@ -1022,11 +1057,58 @@
     noteTimer = setTimeout(flushNote, 400);
   }
 
-  // Save what's in the note box now, if it belongs to a highlight.
+  // Save what's in the note box and the tags field now, if they belong to a highlight.
   function flushNote() {
     clearTimeout(noteTimer);
     if (!ui || ui.markNote.hidden || !markState?.remove) return;
-    if (marks.includes(markState.remove)) setNote(markState.remove, ui.markText.value);
+    if (marks.includes(markState.remove)) setNote(markState.remove, ui.markText.value, parseTags(ui.markTags.value));
+  }
+
+  // Tags used on any page, most used first, for the "used before" suggestions under the tags field.
+  let allTags = [];
+  function loadAllTags() {
+    return Promise.resolve()
+      .then(() => api?.storage?.local.get(null))
+      .then((all) => {
+        const count = new Map();
+        for (const [k, list] of Object.entries(all || {})) {
+          if (!k.startsWith("marks:") || !Array.isArray(list)) continue;
+          for (const r of list) for (const t of tagsOf(r)) count.set(t, (count.get(t) || 0) + 1);
+        }
+        allTags = [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([t]) => t);
+      })
+      .catch(() => {});
+  }
+
+  // Up to six tags used before that match what is being typed after the last comma (all of them while
+  // nothing is typed yet), leaving out ones already in the field. Clicking one completes it.
+  function renderTagSuggest() {
+    const value = ui.markTags.value;
+    const typed = value.slice(value.lastIndexOf(",") + 1).trim().toLowerCase();
+    const have = new Set(parseTags(value.slice(0, value.lastIndexOf(",") + 1)).map((t) => t.toLowerCase()));
+    if (typed && allTags.some((t) => t.toLowerCase() === typed)) have.add(typed);
+    const options = allTags.filter((t) => !have.has(t.toLowerCase()) && (!typed || t.toLowerCase().includes(typed))).slice(0, 6);
+    ui.markSuggest.replaceChildren(...options.map((t) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "tag-suggest";
+      b.textContent = t;
+      b.addEventListener("click", () => {
+        const head = value.slice(0, value.lastIndexOf(",") + 1);
+        ui.markTags.value = `${head}${head ? " " : ""}${t}, `;
+        ui.markTags.focus();
+        onTagsInput();
+      });
+      return b;
+    }));
+    ui.markSuggest.hidden = !options.length;
+  }
+
+  function onTagsInput() {
+    renderTagSuggest();
+    placeMarkMenu();
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(flushNote, 400);
   }
 
   // The toolbar's highlights panel. Until you have highlighted something it explains how; after that it
@@ -1717,6 +1799,8 @@
         </div>
         <div class="mark-note" id="mark-note" hidden>
           <textarea class="mark-text" maxlength="${NOTE_MAX}" rows="3" dir="auto" placeholder="Write a note" aria-label="Note on this highlight"></textarea>
+          <input class="mark-tags" type="text" maxlength="400" dir="auto" placeholder="Tags, separated by commas" aria-label="Tags for this highlight, separated by commas">
+          <div class="mark-suggest" hidden aria-label="Tags used before"></div>
           <div class="mark-note-foot">
             <button type="button" class="mark-delete-note">Delete note</button>
             <span class="muted">Saved as you type</span>
@@ -1784,6 +1868,8 @@
       notePopTag: $(".note-pop-tag"),
       markNote: $(".mark-note"),
       markText: $(".mark-text"),
+      markTags: $(".mark-tags"),
+      markSuggest: $(".mark-suggest"),
       swatches: [...shadow.querySelectorAll(".sw")],
       markToolBtn: $('[data-act="mark"]'),
       hint: $(".hint"),
@@ -1876,7 +1962,10 @@
 
     // Keep the selection when a button is pressed, so there is still something to highlight.
     // The note box is the exception: it has to take the focus.
-    els.mark.addEventListener("mousedown", (e) => { if (e.target !== els.markText) e.preventDefault(); });
+    els.mark.addEventListener("mousedown", (e) => { if (e.target !== els.markText && e.target !== els.markTags) e.preventDefault(); });
+    els.markTags.addEventListener("input", onTagsInput);
+    els.markTags.addEventListener("blur", flushNote);
+    els.markTags.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); hideMarkMenu(); } });
     els.markNoteBtn.addEventListener("click", openNote);
     els.markText.addEventListener("input", onNoteInput);
     els.markText.addEventListener("blur", flushNote);
@@ -2204,6 +2293,18 @@
     }
     .mark-text:focus { outline: 2px solid var(--miar-link); outline-offset: -1px; }
     .mark-text::placeholder { color: var(--miar-muted); }
+    .mark-tags {
+      display: block; width: 100%; box-sizing: border-box; height: 32px; margin: 6px 0 0; padding: 0 12px;
+      border: 1px solid var(--miar-rule); border-radius: 999px; background: var(--miar-bg); color: var(--miar-fg);
+      font: 13px/1 system-ui, -apple-system, sans-serif;
+    }
+    .mark-tags:focus { outline: 2px solid var(--miar-link); outline-offset: -1px; }
+    .mark-tags::placeholder { color: var(--miar-muted); }
+    /* Tags used before: click one to add it. */
+    .mark-suggest { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 2px 0; }
+    .mark-suggest .tag-suggest { height: auto; padding: 3px 9px; }
+    .mark-suggest .tag-suggest:hover, .mark-suggest .tag-suggest:focus-visible { background: var(--miar-muted); color: var(--miar-panel); }
+    .mark-suggest .tag-suggest::before { content: "+ "; color: inherit; opacity: 0.6; }
     .mark-note-foot { display: flex; align-items: center; gap: 2px; padding: 4px 0 0; font-size: 12px; }
     .mark-note-foot .muted { margin: 0 6px 0 auto; color: var(--miar-muted); }
     .mark-note-foot button { height: 28px; padding: 0 11px; }
@@ -2220,11 +2321,15 @@
       animation: rise 0.14s ease-out;
     }
     .note-pop-body { white-space: pre-wrap; }
+    /* Under the note: the colour's name with its dot, then the tags as small grey pills. */
     .note-pop-tag {
-      display: flex; align-items: center; gap: 6px; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--miar-rule);
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--miar-rule);
       font: 12.5px/1.3 system-ui, -apple-system, sans-serif; color: var(--miar-muted);
     }
-    .note-pop-tag::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+    .note-pop-tag.alone { margin-top: 0; padding-top: 0; border-top: 0; }
+    .pop-color { display: inline-flex; align-items: center; gap: 6px; }
+    .pop-color::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+    .pop-tag, .tag-suggest { padding: 2px 8px; border-radius: 999px; background: var(--miar-rule); color: var(--miar-fg); font: 12px/1.4 system-ui, -apple-system, sans-serif; }
     /* Closing: the menu and the note card fade and drop back the way they came (see hideEl). */
     .leaving { animation: fall 0.12s ease-in forwards !important; pointer-events: none; }
     .hint-how:not([hidden]) { animation: unfold 0.16s ease-out; }

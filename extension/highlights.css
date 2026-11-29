@@ -95,7 +95,11 @@ button:disabled { opacity: 0.45; cursor: default; background: none; }
 .chapter .quotes { margin-top: 8px; }
 
 /* Renaming */
-.rename-field { display: grid; gap: 4px; margin: 0 0 10px; font-size: 13px; color: var(--miar-muted); }
+.rename-field { position: relative; display: grid; gap: 4px; margin: 0 0 10px; font-size: 13px; color: var(--miar-muted); }
+/* Names already in the library, under the field being typed in. */
+.menu-list.suggest-list { top: calc(100% + 4px); left: 0; right: 0; width: auto; z-index: 5; }
+.suggest-list .suggest-item { display: block; height: auto; padding: 7px 12px; font-size: 14px; color: var(--miar-fg); }
+.suggest-list .suggest-item.active { background: var(--miar-rule); }
 .rename-input {
   display: block; width: 100%; height: 38px; margin: 0; padding: 0 14px;
   font: inherit; color: var(--miar-fg); background: var(--miar-bg);
@@ -154,6 +158,19 @@ html[data-miar-theme="dark"] .menu-list .danger-item { color: #f08a7a; }
 }
 .note-text:focus { outline: 2px solid var(--miar-link); outline-offset: -1px; }
 .note-buttons { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+/* Tags: a typed line under the note, tags used before as small pills to click, and on each quote's line
+   the tags as grey pills (click one to show only highlights with that tag). */
+.tag-text {
+  display: block; width: 100%; height: 34px; margin: 6px 0 0; padding: 0 14px; font: inherit; font-size: 14px;
+  color: var(--miar-fg); background: var(--miar-panel); border: 1px solid var(--miar-rule); border-radius: 999px;
+}
+.tag-text:focus { outline: 2px solid var(--miar-link); outline-offset: -1px; }
+.tag-suggestions { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 0; }
+button.tag-suggest, .meta button.tag {
+  height: auto; padding: 2px 9px; border-radius: 999px; background: var(--miar-rule); color: var(--miar-fg); font-size: 12px; line-height: 1.4;
+}
+button.tag-suggest::before { content: "+ "; opacity: 0.6; }
+button.tag-suggest:hover, button.tag-suggest:focus-visible, .meta button.tag:hover, .meta button.tag:focus-visible { background: var(--miar-muted); color: var(--miar-panel); }
 .note-buttons button { height: 32px; }
 
 /* Colours: each quote's border, and the dots on chips and in the naming dialog. */
@@ -166,8 +183,10 @@ html[data-miar-theme="dark"] .menu-list .danger-item { color: #f08a7a; }
 .color-name { display: inline-flex; align-items: center; gap: 5px; }
 .color-name::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
 
-.filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 12px 0 0; }
-.filters-label { margin-right: 2px; font-size: 13px; color: var(--miar-muted); }
+.filters { display: grid; gap: 4px; margin: 12px 0 0; }
+.filter-group { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+.filters-label { min-width: 3.6rem; margin-right: 2px; font-size: 13px; color: var(--miar-muted); }
+.chip.tag-filter { padding-left: 11px; }
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 9px; font-size: 13px; }
 /* A chip that is on: the grey pill stays, like the selected theme in the reader's toolbar. */
 .chip[aria-pressed="true"] { background: var(--miar-rule); font-weight: 600; }
@@ -249,7 +268,7 @@ dialog blockquote {
   .folded .quotes, .folded .chapters { display: block !important; }
   .work-count { display: none !important; }
   /* Of each quote's details, only the colour's name is printed. */
-  .meta > :not(.color-name) { display: none !important; }
+  .meta > :not(.color-name):not(.tag) { display: none !important; }
   .print-note { display: block; margin: 0 0 8px; color: var(--miar-muted); font-size: 12px; }
   .work { break-inside: auto; }
   .work-head { break-after: avoid; }
