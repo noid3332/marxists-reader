@@ -8,6 +8,17 @@ html[data-miar-theme] {
   --miar-panel: #ffffff;
   --miar-mark: rgb(255 221 87 / 0.5);
   --miar-mark-line: #e6b422;
+  /* Highlight colours: a fill (as drawn on the page) and a line (swatches, borders) for each. */
+  --miar-mark-yellow: rgb(255 221 87 / 0.5);
+  --miar-mark-yellow-line: #e6b422;
+  --miar-mark-green: rgb(134 214 120 / 0.42);
+  --miar-mark-green-line: #4f9d45;
+  --miar-mark-blue: rgb(120 180 255 / 0.4);
+  --miar-mark-blue-line: #3b7dd8;
+  --miar-mark-pink: rgb(255 140 170 / 0.4);
+  --miar-mark-pink-line: #d9577f;
+  --miar-mark-purple: rgb(186 150 255 / 0.42);
+  --miar-mark-purple-line: #8a63d2;
   --miar-serif: "Iowan Old Style", "Charter", "Source Serif 4", "Source Serif Pro", Georgia, serif;
 }
 html[data-miar-theme="sepia"] {
@@ -19,6 +30,16 @@ html[data-miar-theme="sepia"] {
   --miar-panel: #fbf6ec;
   --miar-mark: rgb(236 196 72 / 0.45);
   --miar-mark-line: #cf9f2a;
+  --miar-mark-yellow: rgb(236 196 72 / 0.45);
+  --miar-mark-yellow-line: #cf9f2a;
+  --miar-mark-green: rgb(130 190 100 / 0.4);
+  --miar-mark-green-line: #5e9548;
+  --miar-mark-blue: rgb(110 160 225 / 0.38);
+  --miar-mark-blue-line: #4a7fc0;
+  --miar-mark-pink: rgb(235 130 150 / 0.4);
+  --miar-mark-pink-line: #c4607a;
+  --miar-mark-purple: rgb(170 135 225 / 0.4);
+  --miar-mark-purple-line: #8466bf;
 }
 html[data-miar-theme="dark"] {
   --miar-bg: #161615;
@@ -29,6 +50,16 @@ html[data-miar-theme="dark"] {
   --miar-panel: #22211f;
   --miar-mark: rgb(214 170 40 / 0.32);
   --miar-mark-line: #c39a2e;
+  --miar-mark-yellow: rgb(214 170 40 / 0.32);
+  --miar-mark-yellow-line: #c39a2e;
+  --miar-mark-green: rgb(90 170 80 / 0.32);
+  --miar-mark-green-line: #6fb35f;
+  --miar-mark-blue: rgb(80 140 230 / 0.34);
+  --miar-mark-blue-line: #6b9be0;
+  --miar-mark-pink: rgb(220 90 130 / 0.34);
+  --miar-mark-pink-line: #d6739a;
+  --miar-mark-purple: rgb(150 110 230 / 0.36);
+  --miar-mark-purple-line: #9f86e0;
   color-scheme: dark;
 }
 /* Hide the page for the moment between load and the article check, so nothing flashes. */
@@ -183,10 +214,23 @@ html.miar body a.miar-ref {
 ::highlight(miar-place-4) { background-color: rgb(255 196 0 / 0.07); }
 
 /* Saved highlights. Only while the reader is on, so "show original" stays the untouched page.
-   The colours repeat --miar-mark, since custom properties inside ::highlight are not reliable everywhere. */
-html.miar ::highlight(miar-mark) { background-color: rgb(255 221 87 / 0.5); }
-html.miar[data-miar-theme="sepia"] ::highlight(miar-mark) { background-color: rgb(236 196 72 / 0.45); }
-html.miar[data-miar-theme="dark"] ::highlight(miar-mark) { background-color: rgb(214 170 40 / 0.32); }
+   One highlight per colour. The colours repeat the --miar-mark-* tokens, since custom properties
+   inside ::highlight are not reliable everywhere. */
+html.miar ::highlight(miar-mark-yellow) { background-color: rgb(255 221 87 / 0.5); }
+html.miar ::highlight(miar-mark-green) { background-color: rgb(134 214 120 / 0.42); }
+html.miar ::highlight(miar-mark-blue) { background-color: rgb(120 180 255 / 0.4); }
+html.miar ::highlight(miar-mark-pink) { background-color: rgb(255 140 170 / 0.4); }
+html.miar ::highlight(miar-mark-purple) { background-color: rgb(186 150 255 / 0.42); }
+html.miar[data-miar-theme="sepia"] ::highlight(miar-mark-yellow) { background-color: rgb(236 196 72 / 0.45); }
+html.miar[data-miar-theme="sepia"] ::highlight(miar-mark-green) { background-color: rgb(130 190 100 / 0.4); }
+html.miar[data-miar-theme="sepia"] ::highlight(miar-mark-blue) { background-color: rgb(110 160 225 / 0.38); }
+html.miar[data-miar-theme="sepia"] ::highlight(miar-mark-pink) { background-color: rgb(235 130 150 / 0.4); }
+html.miar[data-miar-theme="sepia"] ::highlight(miar-mark-purple) { background-color: rgb(170 135 225 / 0.4); }
+html.miar[data-miar-theme="dark"] ::highlight(miar-mark-yellow) { background-color: rgb(214 170 40 / 0.32); }
+html.miar[data-miar-theme="dark"] ::highlight(miar-mark-green) { background-color: rgb(90 170 80 / 0.32); }
+html.miar[data-miar-theme="dark"] ::highlight(miar-mark-blue) { background-color: rgb(80 140 230 / 0.34); }
+html.miar[data-miar-theme="dark"] ::highlight(miar-mark-pink) { background-color: rgb(220 90 130 / 0.34); }
+html.miar[data-miar-theme="dark"] ::highlight(miar-mark-purple) { background-color: rgb(150 110 230 / 0.36); }
 
 @media print {
   #miar-host { display: none !important; }

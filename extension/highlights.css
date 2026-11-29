@@ -51,6 +51,34 @@ button:disabled { opacity: 0.45; cursor: default; border-color: var(--miar-rule)
 .meta button:hover { color: var(--miar-link); }
 .missing { color: var(--miar-link); font-weight: 600; }
 
+/* Colours: each quote's border, and the dots on chips and in the naming dialog. */
+[data-color="yellow"] { --line: var(--miar-mark-yellow-line); }
+[data-color="green"] { --line: var(--miar-mark-green-line); }
+[data-color="blue"] { --line: var(--miar-mark-blue-line); }
+[data-color="pink"] { --line: var(--miar-mark-pink-line); }
+[data-color="purple"] { --line: var(--miar-mark-purple-line); }
+.quote blockquote, dialog blockquote { border-color: var(--line, var(--miar-mark-line)) !important; }
+.color-name { display: inline-flex; align-items: center; gap: 5px; }
+.color-name::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+
+.filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 12px 0 0; }
+.filters-label { margin-right: 2px; font-size: 13px; color: var(--miar-muted); }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 999px; font-size: 13px; }
+.chip[aria-pressed="true"] { border-color: var(--line); box-shadow: inset 0 0 0 1px var(--line); font-weight: 600; }
+.chip-count { color: var(--miar-muted); font-variant-numeric: tabular-nums; }
+.chip-dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--line); }
+.chip-link { height: 30px; padding: 0 4px; border: 0; background: none; color: var(--miar-link); font-size: 13px; text-decoration: underline; }
+
+.name-fields { display: grid; gap: 8px; margin: 0 0 18px; }
+.name-row { display: grid; grid-template-columns: 12px 4.5rem 1fr; gap: 10px; align-items: center; font-size: 14px; }
+.name-row input {
+  min-width: 0; height: 34px; padding: 0 10px; font: inherit; color: var(--miar-fg); background: var(--miar-bg);
+  border: 1px solid var(--miar-rule); border-radius: 8px;
+}
+.name-row input:focus { outline: 2px solid var(--miar-link); outline-offset: -1px; }
+.primary { color: var(--miar-bg); background: var(--miar-link); border-color: var(--miar-link); font-weight: 600; }
+.primary:hover, .primary:focus-visible { filter: brightness(1.08); border-color: var(--miar-link); }
+
 /* Export menu */
 .export { position: relative; }
 .export-menu {
@@ -92,9 +120,13 @@ dialog blockquote {
   html[data-miar-theme] {
     --miar-bg: #fff; --miar-fg: #000; --miar-muted: #555; --miar-link: #000; --miar-rule: #ccc; --miar-panel: #fff;
     --miar-mark-line: #e6b422;
+    --miar-mark-yellow-line: #e6b422; --miar-mark-green-line: #4f9d45; --miar-mark-blue-line: #3b7dd8;
+    --miar-mark-pink-line: #d9577f; --miar-mark-purple-line: #8a63d2;
   }
   body { max-width: none; padding: 0; }
-  .actions, .status, .summary, .work-delete, .meta, dialog { display: none !important; }
+  .actions, .filters, .status, .summary, .work-delete, dialog { display: none !important; }
+  /* Of each quote's details, only the colour's name is printed. */
+  .meta > :not(.color-name) { display: none !important; }
   .print-note { display: block; margin: 0 0 8px; color: var(--miar-muted); font-size: 12px; }
   .work { break-inside: auto; }
   .work-head { break-after: avoid; }

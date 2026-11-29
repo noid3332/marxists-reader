@@ -10,8 +10,21 @@
   const THEMES = ["light", "sepia", "dark"];
   const $ = (id) => document.getElementById(id);
   const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+  // The same colours as reader.js. Their names, if given, are saved under COLOR_NAMES_KEY.
+  const COLORS = [
+    { id: "yellow", label: "Yellow" },
+    { id: "green", label: "Green" },
+    { id: "blue", label: "Blue" },
+    { id: "pink", label: "Pink" },
+    { id: "purple", label: "Purple" },
+  ];
+  const COLOR_IDS = COLORS.map((c) => c.id);
+  const COLOR_NAMES_KEY = "markColors";
+  const colorOf = (r) => (COLOR_IDS.includes(r?.color) ? r.color : "yellow"); // older highlights have none
 
   let pages = []; // { key, url, title, marks, latest }
+  let colorNames = {}; // { purple: "Definition" }
+  let colorFilter = new Set(); // colours to show; empty shows all
   let query = "";
   let undo = null; // { key, recs } from the last delete
 
@@ -20,6 +33,7 @@
   async function load() {
     const all = (await api.storage.local.get(null)) || {};
     applyTheme(all.theme);
+    colorNames = readColorNames(all[COLOR_NAMES_KEY]);
     pages = Object.entries(all)
       .filter(([key, list]) => key.startsWith(PREFIX) && Array.isArray(list))
       .map(([key, list]) => {
@@ -38,6 +52,15 @@
       .sort((a, b) => b.latest - a.latest); // most recently highlighted first
     render();
   }
+
+  function readColorNames(v) {
+    if (!v || typeof v !== "object") return {};
+    return Object.fromEntries(Object.entries(v)
+      .filter(([k, n]) => COLOR_IDS.includes(k) && typeof n === "string" && n.trim())
+      .map(([k, n]) => [k, n.trim()]));
+  }
+
+  const colorName = (id) => colorNames[id] || COLORS.find((c) => c.id === id).label;
 
   // Highlights saved before titles and addresses were stored: rebuild from the storage key.
   function fallbackUrl(key) {
@@ -63,13 +86,23 @@
   const total = () => pages.reduce((n, p) => n + p.marks.length, 0);
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-  // Pages and highlights matching the search; a match on the title keeps all of that work's highlights.
+  // Pages and highlights in the chosen colours and matching the search. A search matches the text,
+  // the colour's name, or the title, and a match on the title keeps all of that work's highlights.
   function shown() {
     const q = query.trim().toLowerCase();
-    if (!q) return pages;
+    if (!q && !colorFilter.size) return pages;
+    const matches = (r) => squash(r.exact).toLowerCase().includes(q) || (colorNames[colorOf(r)] || "").toLowerCase().includes(q);
     return pages
-      .map((p) => (p.title.toLowerCase().includes(q) ? p : { ...p, marks: p.marks.filter((r) => squash(r.exact).toLowerCase().includes(q)) }))
+      .map((p) => {
+        const marks = colorFilter.size ? p.marks.filter((r) => colorFilter.has(colorOf(r))) : p.marks;
+        return { ...p, marks: !q || p.title.toLowerCase().includes(q) ? marks : marks.filter(matches) };
+      })
       .filter((p) => p.marks.length);
+  }
+
+  // What the exports get: the marks shown, each with its colour's name when it has one.
+  function forExport(list) {
+    return list.map((p) => ({ ...p, marks: p.marks.map((r) => ({ ...r, label: colorNames[colorOf(r)] || "" })) }));
   }
 
   function el(tag, props = {}, ...children) {
@@ -90,11 +123,12 @@
     const visible = list.reduce((k, p) => k + p.marks.length, 0);
     $("summary").textContent = !n
       ? ""
-      : query.trim()
+      : query.trim() || colorFilter.size
         ? `Showing ${visible} of ${plural(n, "highlight", "highlights")}`
         : `${plural(n, "highlight", "highlights")} in ${plural(pages.length, "text", "texts")}`;
     $("export-btn").disabled = !visible;
     $("backup").disabled = !n;
+    renderFilters();
 
     const main = $("list");
     if (!n) {
@@ -102,7 +136,7 @@
       return;
     }
     if (!list.length) {
-      main.replaceChildren(el("p", { class: "empty", text: "No highlights match your search." }));
+      main.replaceChildren(el("p", { class: "empty", text: query.trim() ? "No highlights match your search." : "No highlights in the chosen colours." }));
       return;
     }
     main.replaceChildren(...list.map(renderWork));
@@ -132,6 +166,7 @@
   function renderQuote(p, r) {
     const meta = el("div", { class: "meta" });
     if (r.created) meta.append(el("time", { datetime: new Date(r.created).toISOString(), text: new Date(r.created).toLocaleDateString() }));
+    if (colorNames[colorOf(r)]) meta.append(el("span", { class: "color-name", "data-color": colorOf(r), text: colorNames[colorOf(r)] }));
     if (r.missing) meta.append(el("span", { class: "missing", text: "Not found on the page any more", title: "The page changed since this was highlighted, so it can't be shown there" }));
     meta.append(
       el("a", { href: fragmentUrl(p.url, r.exact), text: "Open in text" }),
@@ -141,12 +176,13 @@
           const ok = await confirmDelete({
             title: "Delete this highlight?",
             quote: squash(r.exact),
+            color: colorOf(r),
             body: "It will also disappear from the text itself. You can undo this straight after.",
           });
           if (ok) remove(p.key, [r.id]);
         },
       }));
-    return el("li", { class: "quote" }, el("blockquote", { dir: "auto", text: squash(r.exact) }), meta);
+    return el("li", { class: "quote", "data-color": colorOf(r) }, el("blockquote", { dir: "auto", text: squash(r.exact) }), meta);
   }
 
   // A link that scrolls to the passage and marks it, in browsers that support text fragments (Chrome, Edge,
@@ -160,6 +196,44 @@
     else if (words.length >= 8) directive = `${enc(words.slice(0, 4).join(" "))},${enc(words.slice(-4).join(" "))}`;
     else directive = `${enc(text.slice(0, 20))},${enc(text.slice(-20))}`; // few spaces: Chinese, Japanese, Korean
     return `${url}#:~:text=${directive}`;
+  }
+
+  // One chip per colour in use, with its count. Chips toggle; with none on, every colour shows.
+  function renderFilters() {
+    const counts = new Map();
+    for (const p of pages) for (const r of p.marks) counts.set(colorOf(r), (counts.get(colorOf(r)) || 0) + 1);
+    for (const id of colorFilter) if (!counts.has(id)) colorFilter.delete(id);
+    const box = $("filters");
+    box.hidden = !counts.size;
+    const chips = COLORS.filter((c) => counts.has(c.id)).map((c) => el("button", {
+      type: "button", class: "chip", "data-color": c.id, "aria-pressed": String(colorFilter.has(c.id)),
+      title: colorFilter.has(c.id) ? `Stop showing only ${colorName(c.id)}` : `Show ${colorName(c.id)} highlights`,
+      onclick: () => {
+        if (colorFilter.has(c.id)) colorFilter.delete(c.id);
+        else colorFilter.add(c.id);
+        render();
+      },
+    }, el("span", { class: "chip-dot", "aria-hidden": "true" }), el("span", { text: colorName(c.id) }), el("span", { class: "chip-count", text: String(counts.get(c.id)) })));
+    box.replaceChildren(el("span", { class: "filters-label", text: "Colours" }), ...chips,
+      el("button", { type: "button", class: "chip-link", text: "Name colours", onclick: nameColors }));
+  }
+
+  // A name for each colour, such as "Definition" for purple. Saved for every text, and shown in the reader too.
+  function nameColors() {
+    const d = $("names");
+    const fields = $("names-fields");
+    fields.replaceChildren(...COLORS.map((c) => el("label", { class: "name-row", "data-color": c.id },
+      el("span", { class: "chip-dot", "aria-hidden": "true" }),
+      el("span", { class: "name-label", text: c.label }),
+      el("input", { type: "text", name: c.id, maxlength: "40", placeholder: "No name", value: colorNames[c.id] || "", "aria-label": `Name for ${c.label}`, dir: "auto" }))));
+    d.returnValue = "cancel";
+    d.showModal();
+    d.addEventListener("close", async () => {
+      if (d.returnValue !== "save") return;
+      const names = readColorNames(Object.fromEntries([...fields.querySelectorAll("input")].map((i) => [i.name, i.value])));
+      await (Object.keys(names).length ? api.storage.local.set({ [COLOR_NAMES_KEY]: names }) : api.storage.local.remove(COLOR_NAMES_KEY));
+      status("Saved the colour names.");
+    }, { once: true });
   }
 
   /* ---------- Changing ---------- */
@@ -184,12 +258,13 @@
   }
 
   // Ask before deleting. Resolves true only for the Delete button; Cancel, Escape and closing say no.
-  function confirmDelete({ title, body, quote = null, button = "Delete" }) {
+  function confirmDelete({ title, body, quote = null, color = "yellow", button = "Delete" }) {
     const d = $("confirm");
     $("confirm-title").textContent = title;
     $("confirm-body").textContent = body;
     $("confirm-quote").textContent = quote || "";
     $("confirm-quote").hidden = !quote;
+    $("confirm-quote").dataset.color = color;
     $("confirm-delete").textContent = button;
     d.returnValue = "cancel";
     d.showModal();
@@ -211,7 +286,10 @@
     const lines = ["# Highlights", "", `Exported from Marxists Internet Archive Reader on ${today()}.`, ""];
     for (const p of list) {
       lines.push(`## [${md(p.title)}](${p.url.replace(/\)/g, "%29")})`, "");
-      for (const r of p.marks) lines.push(`> ${squash(r.exact)}`, "");
+      for (const r of p.marks) {
+        lines.push(`> ${squash(r.exact)}`, "");
+        if (r.label) lines.push(`*${r.label.replace(/([\\*_])/g, "\\$1")}*`, "");
+      }
     }
     return lines.join("\n");
   }
@@ -284,7 +362,7 @@
     const kind = e.target.closest("[data-export]")?.dataset.export;
     if (!kind) return;
     toggleMenu(false);
-    EXPORTS[kind](shown());
+    EXPORTS[kind](forExport(shown()));
   });
   // Arrow keys move through the menu; Escape or a click elsewhere closes it.
   menu.addEventListener("keydown", (e) => {
@@ -303,6 +381,7 @@
     const all = (await api.storage.local.get(null)) || {};
     const highlights = Object.fromEntries(Object.entries(all).filter(([k, v]) => k.startsWith(PREFIX) && Array.isArray(v) && v.length));
     const data = { format: FORMAT, version: 1, exported: new Date().toISOString(), highlights };
+    if (Object.keys(colorNames).length) data.colors = colorNames;
     save(`highlights-backup-${today()}.json`, "application/json", JSON.stringify(data, null, 1));
     status(`Backed up ${plural(total(), "highlight", "highlights")}. Import the file here to restore them.`);
   });
@@ -335,6 +414,9 @@
       }
       if (next.length !== (cur[key]?.length || 0)) write[key] = next;
     }
+    // Colour names from the backup fill in colours that have no name here; names already set stay.
+    const names = { ...readColorNames(data.colors), ...readColorNames(cur[COLOR_NAMES_KEY]) };
+    if (JSON.stringify(names) !== JSON.stringify(readColorNames(cur[COLOR_NAMES_KEY]))) write[COLOR_NAMES_KEY] = names;
     if (Object.keys(write).length) await api.storage.local.set(write);
     status(`Imported ${plural(added, "highlight", "highlights")}${skipped ? `, ${skipped} ${skipped === 1 ? "was" : "were"} already here` : ""}.`);
   });
@@ -347,7 +429,7 @@
   });
   // Highlights made or removed in other tabs, and theme changes, show up here straight away.
   api.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && Object.keys(changes).some((k) => k.startsWith(PREFIX) || k === "theme")) load();
+    if (area === "local" && Object.keys(changes).some((k) => k.startsWith(PREFIX) || k === "theme" || k === COLOR_NAMES_KEY)) load();
   });
   darkQuery.addEventListener("change", load);
   load();

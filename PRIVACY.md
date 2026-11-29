@@ -15,10 +15,11 @@ Marxists Internet Archive Reader collects no personal data and sends nothing any
   to the start of a text deletes it. It is kept in your browser's local extension storage on your own
   device, is not synced or sent anywhere, and uninstalling the extension removes it.
 - **Highlights:** when you highlight a passage, the extension stores the highlighted text, up to 32
-  characters of text on either side of it, its position in the page, the page's address and title,
-  the time you made it, and whether it could still be found the last time you opened the page. These
-  are kept in your browser's local extension storage on your own device, and are not synced or sent
+  characters of text on either side of it, its position in the page, its colour, the page's address
+  and title, the time you made it, and whether it could still be found the last time you opened the
+  page. Names you give to colours on the highlights page are stored too. These are kept in your browser's local extension storage on your own device, and are not synced or sent
   anywhere. Removing a highlight deletes it, and uninstalling the extension removes all of them.
+  Backups include the colour names.
 - **Export and backup:** the highlights page can copy your highlights to the clipboard, save them as
   a file, or open your browser's print window with them, only when you click to do so. The files are
   created in your browser, not on a server. Importing reads a backup file you choose. The files go

@@ -31,6 +31,7 @@
         <input type="file" id="import" accept=".json,application/json" hidden>
       </div>
     </div>
+    <div class="filters" id="filters" role="group" aria-label="Show highlights by colour" hidden></div>
     <p class="status" id="status" role="status" aria-live="polite"></p>
     <p class="print-note" id="print-note"></p>
   </header>
@@ -43,6 +44,17 @@
       <div class="dialog-buttons">
         <button type="submit" value="cancel" autofocus>Cancel</button>
         <button type="submit" value="delete" class="danger" id="confirm-delete">Delete</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="names" aria-labelledby="names-title" aria-describedby="names-body">
+    <form method="dialog">
+      <h2 id="names-title">Name colours</h2>
+      <p id="names-body">Give a colour a meaning, such as "Definition" for purple. The names show here, in the reader when you pick a colour, and in exports.</p>
+      <div class="name-fields" id="names-fields"></div>
+      <div class="dialog-buttons">
+        <button type="submit" value="cancel">Cancel</button>
+        <button type="submit" value="save" class="primary">Save</button>
       </div>
     </form>
   </dialog>

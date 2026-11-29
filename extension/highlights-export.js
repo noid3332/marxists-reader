@@ -1,12 +1,14 @@
 // Export formats for the highlights page that need no special software: plain text, formatted text
 // for pasting (HTML), and a Word document (.docx). Each takes the list the page shows:
-// [{ title, url, marks: [{ exact }] }]. The .docx is built here, as a small uncompressed ZIP of
+// [{ title, url, marks: [{ exact, color, label }] }], where label is the colour's name, or "" if it has none. The .docx is built here, as a small uncompressed ZIP of
 // WordprocessingML files, so the extension needs no library and no extra permission.
 (() => {
   "use strict";
 
   const squash = (s) => String(s).replace(/\s+/g, " ").trim();
   const NOTE = (date) => `Exported from Marxists Internet Archive Reader on ${date}.`;
+  // Border colours for quotes in the Word document, matching the light theme's --miar-mark-*-line.
+  const LINES = { yellow: "E6B422", green: "4F9D45", blue: "3B7DD8", pink: "D9577F", purple: "8A63D2" };
 
   /* ---------- Plain text ---------- */
 
@@ -14,7 +16,11 @@
     const lines = ["Highlights", NOTE(date), ""];
     for (const p of list) {
       lines.push("", p.title, p.url, "");
-      for (const r of p.marks) lines.push(squash(r.exact), "");
+      for (const r of p.marks) {
+        lines.push(squash(r.exact));
+        if (r.label) lines.push(`[${r.label}]`);
+        lines.push("");
+      }
     }
     // The byte order mark helps older Windows editors read non-Latin text as UTF-8.
     return "﻿" + lines.join("\n");
@@ -28,7 +34,10 @@
     const out = [`<h1>Highlights</h1>`, `<p style="color:#6a6a64">${html(NOTE(date))}</p>`];
     for (const p of list) {
       out.push(`<h2 dir="auto"><a href="${html(p.url)}">${html(p.title)}</a></h2>`);
-      for (const r of p.marks) out.push(`<blockquote dir="auto">${html(squash(r.exact))}</blockquote>`);
+      for (const r of p.marks) {
+        out.push(`<blockquote dir="auto">${html(squash(r.exact))}</blockquote>`);
+        if (r.label) out.push(`<p dir="auto"><em>${html(r.label)}</em></p>`);
+      }
     }
     return out.join("\n");
   }
@@ -121,13 +130,14 @@
 <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="400" w:after="40"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Source"><w:name w:val="Source"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:after="200"/></w:pPr><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:color w:val="6A6A64"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:pBdr><w:left w:val="single" w:sz="18" w:space="10" w:color="E6B422"/></w:pBdr><w:ind w:left="240"/><w:spacing w:after="220"/></w:pPr></w:style>
+<w:style w:type="paragraph" w:styleId="Label"><w:name w:val="Label"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:ind w:left="240"/><w:spacing w:after="220"/></w:pPr><w:rPr><w:i/><w:iCs/><w:color w:val="6A6A64"/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr></w:style>
 <w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="9B1C1C"/><w:u w:val="single"/></w:rPr></w:style>
 </w:styles>`;
 
   function toDocx(list, date) {
     const links = [];
     const run = (text, rPr = "") => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ""}<w:t xml:space="preserve">${xml(text)}</w:t></w:r>`;
-    const para = (style, text, { link } = {}) => {
+    const para = (style, text, { link, border, after } = {}) => {
       const rtl = isRtl(text);
       let inner = run(text, rtl ? "<w:rtl/>" : "");
       if (link) {
@@ -135,13 +145,21 @@
         links.push({ id, url: link });
         inner = `<w:hyperlink r:id="${id}">${run(text, `<w:rStyle w:val="Hyperlink"/>${rtl ? "<w:rtl/>" : ""}`)}</w:hyperlink>`;
       }
-      return `<w:p><w:pPr><w:pStyle w:val="${style}"/>${rtl ? "<w:bidi/>" : ""}</w:pPr>${inner}</w:p>`;
+      // A border here replaces the Quote style's yellow one with the highlight's own colour.
+      const bdr = border ? `<w:pBdr><w:left w:val="single" w:sz="18" w:space="10" w:color="${border}"/></w:pBdr>` : "";
+      const spacing = after !== undefined ? `<w:spacing w:after="${after}"/>` : "";
+      // Child order in w:pPr is fixed by the schema: pStyle, pBdr, bidi, spacing.
+      return `<w:p><w:pPr><w:pStyle w:val="${style}"/>${bdr}${rtl ? "<w:bidi/>" : ""}${spacing}</w:pPr>${inner}</w:p>`;
     };
 
     const body = [para("Title", "Highlights"), para("Source", NOTE(date))];
     for (const p of list) {
       body.push(para("Heading2", p.title), para("Source", p.url, { link: p.url }));
-      for (const r of p.marks) body.push(para("Quote", squash(r.exact)));
+      for (const r of p.marks) {
+        // With a colour name under it, the quote keeps close to its label.
+        body.push(para("Quote", squash(r.exact), { border: LINES[r.color] || LINES.yellow, after: r.label ? 40 : undefined }));
+        if (r.label) body.push(para("Label", r.label));
+      }
     }
 
     const files = [
