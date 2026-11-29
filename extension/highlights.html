@@ -11,24 +11,33 @@
 </head>
 <body>
   <header class="top">
+    <p class="brand"><img src="icons/icon32.png" width="20" height="20" alt="">Marxists Internet Archive Reader</p>
     <h1>Your highlights</h1>
     <p class="summary" id="summary"></p>
     <div class="actions">
+      <svg class="search-icon" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 10.4l3.1 3.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
       <input type="search" id="search" placeholder="Search highlights and titles" aria-label="Search highlights and titles">
+      <span class="divider" aria-hidden="true"></span>
       <div class="buttons">
-        <div class="export">
+        <div class="menu-wrap export">
           <button type="button" id="export-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu">Export <span aria-hidden="true">▾</span></button>
-          <div class="export-menu" id="export-menu" role="menu" aria-label="Export highlights" hidden>
+          <div class="menu-list" id="export-menu" role="menu" aria-label="Export highlights" hidden>
             <button type="button" role="menuitem" data-export="copy"><b>Copy</b><span>Paste into Word, Google Docs or an email</span></button>
             <button type="button" role="menuitem" data-export="docx"><b>Word document</b><span>A .docx file for Word, Google Docs and other word processors</span></button>
             <button type="button" role="menuitem" data-export="pdf"><b>Print or save as PDF</b><span>Opens your browser's print window</span></button>
             <button type="button" role="menuitem" data-export="txt"><b>Plain text</b><span>A .txt file that opens anywhere</span></button>
+            <button type="button" role="menuitem" data-export="ris"><b>Zotero</b><span>A .ris file for Zotero and other reference managers</span></button>
             <button type="button" role="menuitem" data-export="md"><b>Markdown</b><span>A .md file for notes apps such as Obsidian</span></button>
           </div>
         </div>
-        <button type="button" id="backup" title="Save all highlights to a file you can import later">Back up</button>
-        <button type="button" id="import-btn" title="Add highlights from a backup file">Import</button>
-        <input type="file" id="import" accept=".json,application/json" hidden>
+        <div class="menu-wrap backup">
+          <button type="button" id="backup-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="backup-menu">Backup <span aria-hidden="true">▾</span></button>
+          <div class="menu-list" id="backup-menu" role="menu" aria-label="Backup" hidden>
+            <button type="button" role="menuitem" id="backup"><b>Save a backup file</b><span>All highlights, notes and colour names in one .json file, to restore later or in another browser</span></button>
+            <button type="button" role="menuitem" id="import-btn"><b>Restore from a backup file</b><span>Adds the highlights from a backup file you saved. Nothing here is deleted.</span></button>
+          </div>
+          <input type="file" id="import" accept=".json,application/json" hidden>
+        </div>
       </div>
     </div>
     <div class="filters" id="filters" role="group" aria-label="Show highlights by colour" hidden></div>
@@ -47,13 +56,27 @@
       </div>
     </form>
   </dialog>
+  <dialog id="rename" aria-labelledby="rename-title" aria-describedby="rename-original">
+    <form method="dialog">
+      <h2 id="rename-title">Rename</h2>
+      <p id="rename-original"></p>
+      <label class="rename-field"><span id="rename-label">Name</span><input type="text" id="rename-input" class="rename-input" maxlength="200" dir="auto"></label>
+      <label class="rename-field" id="rename-author-row" hidden><span>Author</span><input type="text" id="rename-author" class="rename-input" maxlength="200" dir="auto"></label>
+      <p class="rename-note">Only the name shown here and in exports changes. The highlights, and the page itself, stay as they are.</p>
+      <div class="dialog-buttons">
+        <button type="button" data-close="reset" id="rename-reset" class="quiet">Use the original</button>
+        <button type="button" data-close="cancel">Cancel</button>
+        <button type="submit" value="save" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="names" aria-labelledby="names-title" aria-describedby="names-body">
     <form method="dialog">
       <h2 id="names-title">Name colours</h2>
       <p id="names-body">Give a colour a meaning, such as "Definition" for purple. The names show here, in the reader when you pick a colour, and in exports.</p>
       <div class="name-fields" id="names-fields"></div>
       <div class="dialog-buttons">
-        <button type="submit" value="cancel">Cancel</button>
+        <button type="button" data-close="cancel">Cancel</button>
         <button type="submit" value="save" class="primary">Save</button>
       </div>
     </form>

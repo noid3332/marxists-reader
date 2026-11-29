@@ -1,5 +1,7 @@
-// The highlights page: every saved highlight, grouped by work, with search, delete (confirmed, with undo),
-// export (copy, Word, PDF, plain text, Markdown; see highlights-export.js), and backup/import as JSON.
+// The highlights page: every saved highlight by text, with chapters of one work shown together, search, notes,
+// renaming, delete (confirmed, with undo),
+// export (copy, Word, PDF, plain text, Zotero, Markdown; see highlights-export.js), and saving and restoring a
+// backup file (JSON).
 // Everything stays in the browser's extension storage.
 (() => {
   "use strict";
@@ -14,7 +16,7 @@
   const COLORS = [
     { id: "yellow", label: "Yellow" },
     { id: "green", label: "Green" },
-    { id: "blue", label: "Blue" },
+    { id: "orange", label: "Orange" },
     { id: "pink", label: "Pink" },
     { id: "purple", label: "Purple" },
   ];
@@ -22,7 +24,12 @@
   const COLOR_NAMES_KEY = "markColors";
   const colorOf = (r) => (COLOR_IDS.includes(r?.color) ? r.color : "yellow"); // older highlights have none
 
-  let pages = []; // { key, url, title, marks, latest }
+  let pages = []; // { key, url, title, marks, latest, folder, prefix, chapter }
+  // How texts are shown, kept apart from the highlights so nothing stored about them changes: names given
+  // to texts and chapters, the title and author given to works, and chapters taken out of their work.
+  // { names: { [key]: name }, works: { [id]: { title, author } }, separate: [key] }
+  const LAYOUT_KEY = "workLayout";
+  let layout = { names: {}, works: {}, separate: [] };
   let colorNames = {}; // { purple: "Definition" }
   let colorFilter = new Set(); // colours to show; empty shows all
   let query = "";
@@ -34,23 +41,132 @@
     const all = (await api.storage.local.get(null)) || {};
     applyTheme(all.theme);
     colorNames = readColorNames(all[COLOR_NAMES_KEY]);
+    layout = readLayout(all[LAYOUT_KEY]);
     pages = Object.entries(all)
       .filter(([key, list]) => key.startsWith(PREFIX) && Array.isArray(list))
       .map(([key, list]) => {
         const marks = list.filter((r) => r && typeof r.exact === "string" && r.exact.trim());
         marks.sort((a, b) => (a.start ?? 0) - (b.start ?? 0)); // reading order
         const meta = [...marks].sort((a, b) => (b.created ?? 0) - (a.created ?? 0)).find((r) => r.title) || {};
+        const title = meta.title || fallbackTitle(key);
+        const parts = title.split(": ");
         return {
           key,
           marks,
-          title: meta.title || fallbackTitle(key),
+          title,
           url: meta.url || fallbackUrl(key),
           latest: Math.max(0, ...marks.map((r) => r.created || 0)),
+          // For finding chapters of one work: the folder the page is in, and the start of its title.
+          // MIA titles chapters "Author: Work: Chapter", so the first two parts name the work.
+          folder: key.slice(PREFIX.length, key.lastIndexOf("/") + 1),
+          prefix: parts.length >= 3 ? parts.slice(0, 2).join(": ") : null,
+          chapter: parts.length >= 3 ? parts.slice(2).join(": ") : title,
         };
       })
       .filter((p) => p.marks.length)
       .sort((a, b) => b.latest - a.latest); // most recently highlighted first
     render();
+  }
+
+  function readLayout(v) {
+    const names = v?.names && typeof v.names === "object"
+      ? Object.fromEntries(Object.entries(v.names).filter(([, n]) => typeof n === "string" && n.trim()).map(([k, n]) => [k, n.trim()]))
+      : {};
+    const works = v?.works && typeof v.works === "object"
+      ? Object.fromEntries(Object.entries(v.works)
+        .filter(([, w]) => w && typeof w === "object" && (typeof w.title === "string" || typeof w.author === "string"))
+        .map(([k, w]) => [k, { title: String(w.title || "").trim(), author: String(w.author ?? "").trim() }]))
+      : {};
+    const separate = Array.isArray(v?.separate) ? v.separate.filter((k) => typeof k === "string") : [];
+    return { names, works, separate };
+  }
+
+  function storeLayout() {
+    const empty = !Object.keys(layout.names).length && !Object.keys(layout.works).length && !layout.separate.length;
+    return empty ? api.storage.local.remove(LAYOUT_KEY) : api.storage.local.set({ [LAYOUT_KEY]: layout });
+  }
+
+  /* ---------- Works: chapters shown together ---------- */
+
+  // Pages in the same folder whose titles start with the same "Author: Work" are chapters of one work.
+  // Both must hold: some folders hold a month of separate articles, and those titles don't share a work.
+  const bucketOf = (p) => (p.prefix ? `work:${p.folder}|${p.prefix}` : null);
+
+  // Which work each page belongs to, from all saved pages (so a search doesn't break works apart).
+  // A work needs at least two chapters; chapters taken out ("Show separately") don't count.
+  function workIds() {
+    const members = new Map();
+    for (const p of pages) {
+      const id = bucketOf(p);
+      if (!id || layout.separate.includes(p.key)) continue;
+      if (!members.has(id)) members.set(id, []);
+      members.get(id).push(p.key);
+    }
+    const of = new Map();
+    for (const [id, keys] of members) if (keys.length >= 2) for (const k of keys) of.set(k, id);
+    return of;
+  }
+
+  // Whether a page that was taken out would be part of a work again if put back.
+  function couldRejoin(p) {
+    const id = bucketOf(p);
+    return !!id && layout.separate.includes(p.key)
+      && pages.some((o) => o !== p && bucketOf(o) === id && !layout.separate.includes(o.key));
+  }
+
+  // A standalone text's title and author, like a work's: until set, from its page title, where MIA puts
+  // the author first ("Michael Parenti: Friendly Feudalism: The Tibet Myth"). A title without "Author: "
+  // stays whole, with no author. A text renamed before authors existed keeps its name as the title.
+  function textInfo(p) {
+    const parts = p.title.split(": ");
+    const defaults = parts.length >= 2 ? { author: parts[0], title: parts.slice(1).join(": ") } : { author: "", title: p.title };
+    const set = layout.works[p.key];
+    return {
+      title: set?.title || layout.names[p.key] || defaults.title,
+      author: set ? set.author : defaults.author,
+      defaults,
+      renamed: !!(set || layout.names[p.key]),
+    };
+  }
+  const textName = (p) => textInfo(p).title;
+  const chapterName = (p) => layout.names[p.key] || p.chapter;
+  // A work's title and author. Until they are set, both come from the page titles ("Lenin: 1916/imp-hsc":
+  // author "Lenin", title "1916/imp-hsc"). A work renamed before authors existed keeps its name as the title.
+  function workInfo(id, list) {
+    const parts = list[0].prefix.split(": ");
+    const defaults = { author: parts[0], title: parts.slice(1).join(": ") };
+    const set = layout.works[id];
+    return {
+      title: set?.title || layout.names[id] || defaults.title,
+      author: set ? set.author : defaults.author,
+      defaults,
+      renamed: !!(set || layout.names[id]),
+    };
+  }
+  const workName = (id, list) => workInfo(id, list).title;
+  // A work's address: the folder its chapters are in.
+  const workUrl = (list) => list[0].url.slice(0, list[0].url.lastIndexOf("/") + 1);
+
+  // The list as shown: standalone texts and works (with their chapters in address order: ch01, ch02, ...),
+  // most recently highlighted first.
+  function arrange(list) {
+    const of = workIds();
+    const out = [];
+    const works = new Map();
+    for (const p of list) {
+      const id = of.get(p.key);
+      if (!id) { out.push({ type: "text", page: p, latest: p.latest }); continue; }
+      if (!works.has(id)) {
+        const w = { type: "work", id, pages: [], latest: 0 };
+        works.set(id, w);
+        out.push(w);
+      }
+      const w = works.get(id);
+      w.pages.push(p);
+      w.latest = Math.max(w.latest, p.latest);
+    }
+    for (const w of works.values()) w.pages.sort((a, b) => a.url.localeCompare(b.url, undefined, { numeric: true }));
+    return out.sort((a, b) => b.latest - a.latest);
   }
 
   function readColorNames(v) {
@@ -86,23 +202,41 @@
   const total = () => pages.reduce((n, p) => n + p.marks.length, 0);
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-  // Pages and highlights in the chosen colours and matching the search. A search matches the text,
+  // Pages and highlights in the chosen colours and matching the search. A search matches the text, the note,
   // the colour's name, or the title, and a match on the title keeps all of that work's highlights.
   function shown() {
     const q = query.trim().toLowerCase();
     if (!q && !colorFilter.size) return pages;
-    const matches = (r) => squash(r.exact).toLowerCase().includes(q) || (colorNames[colorOf(r)] || "").toLowerCase().includes(q);
+    const of = workIds();
+    const workText = (p) => {
+      if (!of.has(p.key)) return "";
+      const id = of.get(p.key);
+      const info = workInfo(id, pages.filter((o) => of.get(o.key) === id));
+      return `${info.title} ${info.author}`;
+    };
+    const textText = (p) => { const info = textInfo(p); return `${info.title} ${info.author}`; };
+    const titleMatches = (p) => [p.title, textText(p), workText(p)].some((t) => (t || "").toLowerCase().includes(q));
+    const matches = (r) => squash(r.exact).toLowerCase().includes(q)
+      || (r.note || "").toLowerCase().includes(q)
+      || (colorNames[colorOf(r)] || "").toLowerCase().includes(q);
     return pages
       .map((p) => {
         const marks = colorFilter.size ? p.marks.filter((r) => colorFilter.has(colorOf(r))) : p.marks;
-        return { ...p, marks: !q || p.title.toLowerCase().includes(q) ? marks : marks.filter(matches) };
+        return { ...p, marks: !q || titleMatches(p) ? marks : marks.filter(matches) };
       })
       .filter((p) => p.marks.length);
   }
 
-  // What the exports get: the marks shown, each with its colour's name when it has one.
+  // What the exports get: the texts shown in the order shown, each with its marks and their colour names.
+  // A chapter of a work also carries the work's name and address (work, workUrl) and its own name as title.
   function forExport(list) {
-    return list.map((p) => ({ ...p, marks: p.marks.map((r) => ({ ...r, label: colorNames[colorOf(r)] || "" })) }));
+    const withLabels = (p) => p.marks.map((r) => ({ ...r, label: colorNames[colorOf(r)] || "" }));
+    return arrange(list).flatMap((e) => (e.type === "text"
+      ? [{ ...e.page, title: textInfo(e.page).title, author: textInfo(e.page).author, marks: withLabels(e.page) }]
+      : e.pages.map((p) => {
+        const info = workInfo(e.id, e.pages);
+        return { ...p, title: chapterName(p), work: info.title, author: info.author, workUrl: workUrl(e.pages), marks: withLabels(p) };
+      })));
   }
 
   function el(tag, props = {}, ...children) {
@@ -118,6 +252,7 @@
   }
 
   function render() {
+    closeRowMenu();
     const list = shown();
     const n = total();
     const visible = list.reduce((k, p) => k + p.marks.length, 0);
@@ -125,69 +260,341 @@
       ? ""
       : query.trim() || colorFilter.size
         ? `Showing ${visible} of ${plural(n, "highlight", "highlights")}`
-        : `${plural(n, "highlight", "highlights")} in ${plural(pages.length, "text", "texts")}`;
+        : `${plural(n, "highlight", "highlights")} in ${plural(arrange(pages).length, "text", "texts")}`;
     $("export-btn").disabled = !visible;
     $("backup").disabled = !n;
+    // With nothing saved, only the Backup menu stays in the header (to restore a backup); the welcome explains the rest.
+    document.body.classList.toggle("empty-list", !n);
     renderFilters();
 
     const main = $("list");
     if (!n) {
-      main.replaceChildren(el("p", { class: "empty", text: "No highlights yet. On any text on marxists.org, select a passage and click Highlight, or press Alt+M (Option+M on a Mac)." }));
+      main.replaceChildren(renderWelcome());
       return;
     }
     if (!list.length) {
       main.replaceChildren(el("p", { class: "empty", text: query.trim() ? "No highlights match your search." : "No highlights in the chosen colours." }));
       return;
     }
-    main.replaceChildren(...list.map(renderWork));
+    main.replaceChildren(...arrange(list).map((e) => (e.type === "work" ? renderGroup(e) : renderText(e.page))));
   }
 
-  function renderWork(p) {
-    return el("section", { class: "work", "data-key": p.key },
+  // For someone who hasn't highlighted anything yet, for example after clicking the extension's icon
+  // straight after installing it: a way to the site and the three steps to a first highlight.
+  function renderWelcome() {
+    const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
+    return el("section", { class: "welcome", "aria-labelledby": "welcome-title" },
+      el("h2", { id: "welcome-title", text: "No highlights yet" }),
+      el("p", { text: "Passages you highlight on marxists.org are collected here, where you can search them, add notes and export them." }),
+      el("a", { class: "go", href: "https://www.marxists.org/", text: "Go to marxists.org" }),
+      el("ol", { class: "steps" },
+        el("li", { text: "Open any text on the site. The reader switches on by itself for texts." }),
+        el("li", {}, "Select a passage, then pick a colour in the menu that opens above it, or press ",
+          el("kbd", { text: isMac ? "⌥M" : "Alt+M" }), "."),
+        el("li", { text: "Come back here with the extension's icon in your browser toolbar." })),
+      el("p", { class: "welcome-note", text: "Restoring highlights from a backup file? Choose Backup at the top of this page, then Restore from a backup file." }));
+  }
+
+  // Texts can be folded to their heading. Which ones is remembered on this page (localStorage). While a
+  // search or a colour filter is on, everything shows unfolded, so no match is hidden.
+  const FOLD_KEY = "miar-folded";
+  const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const folded = new Set((() => { try { return JSON.parse(localStorage.getItem(FOLD_KEY)) || []; } catch { return []; } })());
+  function setFolded(key, fold) {
+    if (fold) folded.add(key);
+    else folded.delete(key);
+    try { localStorage.setItem(FOLD_KEY, JSON.stringify([...folded])); } catch { /* storage blocked: just not remembered */ }
+  }
+
+  // The "⋯" menus on quotes and headings: one floating list at a time, built when opened. Items are
+  // { text, cls, run } or { text, cls, href } (a real link, so it can open in a new tab), and
+  // danger: true for deleting. Escape, a click elsewhere, or choosing closes it.
+  let rowMenu = null; // { list, btn }
+  const DOTS = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="12.5" cy="8" r="1.3" fill="currentColor"/></svg>';
+  function moreButton(label, items) {
+    const b = el("button", { type: "button", class: "more", "aria-haspopup": "menu", "aria-expanded": "false", title: label, "aria-label": label });
+    b.innerHTML = DOTS;
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const wasOpen = rowMenu?.btn === b;
+      closeRowMenu();
+      if (!wasOpen) openRowMenu(b, items());
+    });
+    return b;
+  }
+  function openRowMenu(btn, items) {
+    const list = el("div", { class: "menu-list row-menu", role: "menu" }, ...items.map((it) => {
+      const props = { role: "menuitem", class: `${it.cls}${it.danger ? " danger-item" : ""}`, text: it.text };
+      if (it.href) return el("a", { ...props, href: it.href });
+      return el("button", { ...props, type: "button", onclick: () => { closeRowMenu(); it.run(); } });
+    }));
+    document.body.append(list);
+    const r = btn.getBoundingClientRect();
+    const w = list.offsetWidth;
+    list.style.left = Math.max(8, Math.min(r.right - w, document.documentElement.clientWidth - w - 8)) + window.scrollX + "px";
+    list.style.top = r.bottom + 6 + window.scrollY + "px";
+    btn.setAttribute("aria-expanded", "true");
+    rowMenu = { list, btn };
+    list.querySelector("a, button")?.focus();
+    list.addEventListener("keydown", (e) => {
+      const all = [...list.querySelectorAll("a, button")];
+      const i = all.indexOf(document.activeElement);
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        all[(i + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length].focus();
+      }
+    });
+  }
+  function closeRowMenu({ focus = false } = {}) {
+    if (!rowMenu) return;
+    rowMenu.btn.setAttribute("aria-expanded", "false");
+    if (focus) rowMenu.btn.focus();
+    rowMenu.list.remove();
+    rowMenu = null;
+  }
+  document.addEventListener("click", (e) => { if (rowMenu && !rowMenu.list.contains(e.target)) closeRowMenu(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && rowMenu) closeRowMenu({ focus: true }); });
+
+  const countText = (marks) => {
+    const notes = marks.filter((r) => r.note).length;
+    return `${plural(marks.length, "highlight", "highlights")}${notes ? `, ${plural(notes, "note", "notes")}` : ""}`;
+  };
+
+  // The arrow that folds a section (a text or a work) to its heading. `body` is what it hides.
+  function foldButton(section, body, key, label) {
+    const filtering = !!(query.trim() || colorFilter.size);
+    const isFolded = !filtering && folded.has(key);
+    section.classList.toggle("folded", isFolded);
+    const fold = el("button", {
+      type: "button", class: "fold", "aria-expanded": String(!isFolded), "aria-controls": body.id,
+      title: isFolded ? "Show the highlights" : "Fold away the highlights", "aria-label": `${isFolded ? "Show" : "Fold"} highlights from ${label}`,
+      onclick: () => {
+        const nowFolded = !section.classList.contains("folded");
+        section.classList.toggle("folded", nowFolded);
+        if (!nowFolded && !reducedMotion()) {
+          body.animate([{ opacity: 0, transform: "translateY(-3px)" }, { opacity: 1, transform: "none" }], { duration: 160, easing: "ease-out" });
+        }
+        fold.setAttribute("aria-expanded", String(!nowFolded));
+        fold.setAttribute("aria-label", `${nowFolded ? "Show" : "Fold"} highlights from ${label}`);
+        fold.title = nowFolded ? "Show the highlights" : "Fold away the highlights";
+        setFolded(key, nowFolded);
+      },
+    }, el("span", { class: "fold-arrow", "aria-hidden": "true" }));
+    fold.disabled = filtering;
+    return fold;
+  }
+
+  function deleteAllItem(p, label) {
+    return {
+      text: "Delete all highlights", cls: "menu-delete-all", danger: true,
+      run: async () => {
+        const n = p.marks.length;
+        const ok = await confirmDelete({
+          title: n === 1 ? "Delete the highlight from this text?" : `Delete all ${n} highlights from this text?`,
+          body: `From “${label}”. ${n === 1 ? "It" : "They"} will also disappear from the text itself. You can undo this straight after.`,
+          button: n === 1 ? "Delete" : `Delete ${n} highlights`,
+        });
+        if (ok) remove(p.key, p.marks.map((r) => r.id));
+      },
+    };
+  }
+
+  // Rename (title and author) is a button of its own on works and standalone texts, not in a "⋯" menu.
+  function renameWorkButton(id, info, original, what = "work") {
+    const b = el("button", { type: "button", class: "head-btn rename-work", title: `Set this ${what}'s title and author`, onclick: () => renameWork(id, info, original, what) });
+    b.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2.5l3 3-7.5 7.5H3v-3z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><span>Rename</span>';
+    return b;
+  }
+
+  const renameItem = (id, current, original, what) => ({ text: `Rename ${what}`, cls: "menu-rename", run: () => rename(id, current, original, what) });
+
+  // A text on its own.
+  function renderText(p) {
+    const info = textInfo(p);
+    const name = info.title;
+    const quotes = el("ol", { class: "quotes", id: `q-${p.key}` }, ...p.marks.map((r) => renderQuote(p, r)));
+    const section = el("section", { class: "work", "data-key": p.key });
+    const more = moreButton(`More for ${name}`, () => [
+      ...(couldRejoin(p) ? [{
+        text: "Back into its work", cls: "menu-rejoin",
+        run: () => { layout.separate = layout.separate.filter((k) => k !== p.key); storeLayout(); },
+      }] : []),
+      deleteAllItem(p, name),
+    ]);
+    const actions = el("div", { class: "head-actions" }, renameWorkButton(p.key, info, p.title, "text"), more);
+    const h2 = el("h2", { dir: "auto" }, el("a", { href: p.url, text: name }));
+    if (info.renamed) h2.title = `Page title: ${p.title}`;
+    section.append(
       el("div", { class: "work-head" },
-        el("div", {},
-          el("h2", { dir: "auto" }, el("a", { href: p.url, text: p.title })),
-          el("p", { class: "work-url", text: p.url })),
-        el("button", {
-          type: "button", class: "work-delete", text: "Delete all", title: "Delete every highlight from this text",
-          onclick: async () => {
-            const n = p.marks.length;
-            const ok = await confirmDelete({
-              title: n === 1 ? "Delete the highlight from this text?" : `Delete all ${n} highlights from this text?`,
-              body: `From “${p.title}”. ${n === 1 ? "It" : "They"} will also disappear from the text itself. You can undo this straight after.`,
-              button: n === 1 ? "Delete" : `Delete ${n} highlights`,
-            });
-            if (ok) remove(p.key, p.marks.map((r) => r.id));
-          },
-        })),
-      el("ol", { class: "quotes" }, ...p.marks.map((r) => renderQuote(p, r))));
+        foldButton(section, quotes, p.key, name),
+        el("div", { class: "work-title" },
+          h2,
+          el("p", { class: "work-url", text: `${info.author ? `${info.author} · ` : ""}${p.url}` }),
+          el("p", { class: "work-count", text: countText(p.marks) })),
+        actions),
+      quotes);
+    return section;
   }
 
+  // A work: chapters from the same folder whose titles name the same work, each under its own heading.
+  function renderGroup(w) {
+    const info = workInfo(w.id, w.pages);
+    const name = info.title;
+    const marks = w.pages.flatMap((p) => p.marks);
+    const body = el("div", { class: "chapters", id: `c-${w.id}` }, ...w.pages.map((p) => {
+      const chapter = chapterName(p);
+      const h3 = el("h3", { dir: "auto" }, el("a", { href: p.url, text: chapter }));
+      if (chapter !== p.chapter) h3.title = `Page title: ${p.title}`;
+      return el("div", { class: "chapter", "data-key": p.key },
+        el("div", { class: "chapter-head" },
+          h3,
+          moreButton(`More for ${chapter}`, () => [
+            renameItem(p.key, chapter, p.chapter, "chapter"),
+            {
+              text: "Show separately", cls: "menu-separate",
+              run: () => { layout.separate = [...new Set([...layout.separate, p.key])]; storeLayout(); },
+            },
+            deleteAllItem(p, chapter),
+          ])),
+        el("ol", { class: "quotes" }, ...p.marks.map((r) => renderQuote(p, r))));
+    }));
+    const section = el("section", { class: "work group", "data-key": w.id });
+    const h2 = el("h2", { dir: "auto", text: name });
+    if (info.renamed) h2.title = `From the page titles: ${w.pages[0].prefix}`;
+    section.append(
+      el("div", { class: "work-head" },
+        foldButton(section, body, w.id, name),
+        el("div", { class: "work-title" },
+          h2,
+          el("p", { class: "work-url", text: `${info.author ? `${info.author} · ` : ""}${plural(w.pages.length, "chapter", "chapters")} · ${workUrl(w.pages)}` }),
+          el("p", { class: "work-count", text: countText(marks) })),
+        renameWorkButton(w.id, info, w.pages[0].prefix)),
+      body);
+    return section;
+  }
+
+  // Rename a work, a chapter or a text. The name is kept apart from the highlights; "Use the original"
+  // brings back the name from the page.
+  function rename(id, current, original, what) {
+    const d = $("rename");
+    $("rename-title").textContent = `Rename this ${what}`;
+    $("rename-original").textContent = `Original: ${original}`;
+    $("rename-label").textContent = "Name";
+    $("rename-author-row").hidden = true;
+    const input = $("rename-input");
+    input.value = current;
+    $("rename-reset").hidden = current === original;
+    d.returnValue = "cancel";
+    d.showModal();
+    input.select();
+    d.addEventListener("close", async () => {
+      const value = input.value.trim();
+      if (d.returnValue === "reset" || (d.returnValue === "save" && (!value || value === original))) delete layout.names[id];
+      else if (d.returnValue === "save") layout.names[id] = value.slice(0, 200);
+      else return;
+      await storeLayout();
+    }, { once: true });
+  }
+
+  // The title and author of a work or a standalone text. Saving what the page title gives (or an empty
+  // title) goes back to it.
+  function renameWork(id, info, original, what = "work") {
+    const d = $("rename");
+    $("rename-title").textContent = `Rename this ${what}`;
+    $("rename-original").textContent = `${what === "work" ? "From the page titles" : "Page title"}: ${original}`;
+    $("rename-label").textContent = "Title";
+    $("rename-author-row").hidden = false;
+    const title = $("rename-input");
+    const author = $("rename-author");
+    title.value = info.title;
+    author.value = info.author;
+    $("rename-reset").hidden = !info.renamed;
+    d.returnValue = "cancel";
+    d.showModal();
+    title.select();
+    d.addEventListener("close", async () => {
+      if (d.returnValue !== "save" && d.returnValue !== "reset") return;
+      const t = title.value.trim().slice(0, 200) || info.defaults.title;
+      const a = author.value.trim().slice(0, 200);
+      delete layout.names[id];
+      if (d.returnValue === "reset" || (t === info.defaults.title && a === info.defaults.author)) delete layout.works[id];
+      else layout.works[id] = { title: t, author: a };
+      await storeLayout();
+    }, { once: true });
+  }
+
+  // A quote: the highlighted passage, its note in a card under it (click to edit), and a line with the date,
+  // the colour's name, Open in text, and "⋯" for the note and deleting.
   function renderQuote(p, r) {
     const meta = el("div", { class: "meta" });
     if (r.created) meta.append(el("time", { datetime: new Date(r.created).toISOString(), text: new Date(r.created).toLocaleDateString() }));
     if (colorNames[colorOf(r)]) meta.append(el("span", { class: "color-name", "data-color": colorOf(r), text: colorNames[colorOf(r)] }));
     if (r.missing) meta.append(el("span", { class: "missing", text: "Not found on the page any more", title: "The page changed since this was highlighted, so it can't be shown there" }));
     meta.append(
-      el("a", { href: fragmentUrl(p.url, r.exact), text: "Open in text" }),
-      el("button", {
-        type: "button", text: "Delete",
-        onclick: async () => {
-          const ok = await confirmDelete({
-            title: "Delete this highlight?",
-            quote: squash(r.exact),
-            color: colorOf(r),
-            body: "It will also disappear from the text itself. You can undo this straight after.",
-          });
-          if (ok) remove(p.key, [r.id]);
+      el("a", { class: "open-link", href: fragmentUrl(p.url, r.exact, r.id), text: "Open in text" }),
+      moreButton("More for this highlight", () => [
+        { text: r.note ? "Edit note" : "Add note", cls: "menu-note", run: () => editNote(li, p.key, r) },
+        {
+          text: "Delete highlight", cls: "menu-delete", danger: true,
+          run: async () => {
+            const ok = await confirmDelete({
+              title: "Delete this highlight?",
+              quote: squash(r.exact),
+              color: colorOf(r),
+              body: `It will also disappear from the text itself${r.note ? ", with its note" : ""}. You can undo this straight after.`,
+            });
+            if (ok) remove(p.key, [r.id]);
+          },
         },
-      }));
-    return el("li", { class: "quote", "data-color": colorOf(r) }, el("blockquote", { dir: "auto", text: squash(r.exact) }), meta);
+      ]));
+    const li = el("li", { class: "quote", "data-color": colorOf(r) }, el("blockquote", { dir: "auto", text: squash(r.exact) }));
+    if (r.note) {
+      li.append(el("button", {
+        type: "button", class: "note", dir: "auto", title: "Edit the note", "aria-label": `Note: ${r.note}. Edit the note`,
+        onclick: () => editNote(li, p.key, r),
+      }, el("span", { class: "note-body", text: r.note })));
+    }
+    li.append(meta);
+    return li;
   }
 
-  // A link that scrolls to the passage and marks it, in browsers that support text fragments (Chrome, Edge,
-  // Safari). Elsewhere it just opens the page. Long passages are matched by their first and last words.
-  function fragmentUrl(url, exact) {
+  // Edit a note in place: a text box where the note was, with Save and Cancel.
+  function editNote(li, key, r) {
+    if (li.querySelector(".note-edit")) return;
+    const box = el("textarea", { class: "note-text", maxlength: "5000", rows: "3", dir: "auto", placeholder: "Write a note", "aria-label": "Note on this highlight" });
+    box.value = r.note || "";
+    const close = () => { form.remove(); if (shown) shown.hidden = false; li.querySelector(".meta").hidden = false; };
+    const form = el("form", {
+      class: "note-edit",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        await setNote(key, r.id, box.value);
+        close();
+      },
+    }, box, el("div", { class: "note-buttons" },
+      // Deletes just the note; the highlight stays. Only for a note that is already saved.
+      ...(r.note ? [el("button", {
+        type: "button", class: "quiet delete-note", text: "Delete note",
+        onclick: async () => { await setNote(key, r.id, ""); close(); },
+      })] : []),
+      el("button", { type: "button", text: "Cancel", onclick: close }),
+      el("button", { type: "submit", class: "primary", text: "Save note" })));
+    form.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); close(); }
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); form.requestSubmit(); }
+    });
+    const shown = li.querySelector(".note");
+    if (shown) shown.hidden = true;
+    li.querySelector(".meta").hidden = true;
+    li.querySelector("blockquote").after(form);
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  }
+
+  // A link to the passage. #miar-mark-<id> has the reader switch on for that page and go to the highlight.
+  // The text fragment after it (Chrome, Edge, Safari) still finds the passage if the highlight can't be
+  // placed any more. Long passages are matched by their first and last words.
+  function fragmentUrl(url, exact, id) {
     const enc = (s) => encodeURIComponent(s).replace(/-/g, "%2D");
     const text = squash(exact);
     const words = text.split(" ");
@@ -195,7 +602,7 @@
     if (text.length <= 80) directive = enc(text);
     else if (words.length >= 8) directive = `${enc(words.slice(0, 4).join(" "))},${enc(words.slice(-4).join(" "))}`;
     else directive = `${enc(text.slice(0, 20))},${enc(text.slice(-20))}`; // few spaces: Chinese, Japanese, Korean
-    return `${url}#:~:text=${directive}`;
+    return `${url}#${id ? `miar-mark-${id}` : ""}:~:text=${directive}`;
   }
 
   // One chip per colour in use, with its count. Chips toggle; with none on, every colour shows.
@@ -247,6 +654,18 @@
     status(`Deleted ${plural(recs.length, "highlight", "highlights")}.`, { label: "Undo", run: restore });
   }
 
+  async function setNote(key, id, text) {
+    const note = String(text).trim().slice(0, 5000);
+    const cur = (await api.storage.local.get(key))[key] || [];
+    const next = cur.map((r) => {
+      if (r?.id !== id) return r;
+      const { note: _old, ...rest } = r;
+      return note ? { ...rest, note } : rest;
+    });
+    await api.storage.local.set({ [key]: next });
+    status(note ? "Saved the note." : "Removed the note.");
+  }
+
   async function restore() {
     if (!undo) return;
     const { key, recs } = undo;
@@ -284,11 +703,20 @@
   function toMarkdown(list) {
     const md = (s) => s.replace(/([\\[\]])/g, "\\$1");
     const lines = ["# Highlights", "", `Exported from Marxists Internet Archive Reader on ${today()}.`, ""];
+    const link = (u) => u.replace(/\)/g, "%29");
+    let work = null;
     for (const p of list) {
-      lines.push(`## [${md(p.title)}](${p.url.replace(/\)/g, "%29")})`, "");
+      if (p.work && p.work !== work) {
+        lines.push(`## [${md(p.work)}](${link(p.workUrl)})`, "");
+        if (p.author) lines.push(`By ${md(p.author)}`, "");
+      }
+      work = p.work || null;
+      lines.push(`${p.work ? "###" : "##"} [${md(p.title)}](${link(p.url)})`, "");
+      if (!p.work && p.author) lines.push(`By ${md(p.author)}`, "");
       for (const r of p.marks) {
         lines.push(`> ${squash(r.exact)}`, "");
         if (r.label) lines.push(`*${r.label.replace(/([\\*_])/g, "\\$1")}*`, "");
+        if (r.note) lines.push(r.note.replace(/\n/g, "  \n"), ""); // two spaces keep a line break in Markdown
       }
     }
     return lines.join("\n");
@@ -335,6 +763,10 @@
       save(`highlights-${today()}.txt`, "text/plain;charset=utf-8", globalThis.MiarExport.toText(list, today()));
       status(`Downloaded ${plural(shownCount(list), "highlight", "highlights")} as plain text.`);
     },
+    ris(list) {
+      save(`highlights-${today()}.ris`, "application/x-research-info-systems;charset=utf-8", globalThis.MiarExport.toRis(list, today()));
+      status(`Downloaded ${plural(shownCount(list), "highlight", "highlights")} from ${plural(list.length, "text", "texts")} for Zotero. In Zotero, choose File, then Import, and pick the .ris file. Each text becomes an item with its highlights as notes.`);
+    },
     md(list) {
       save(`highlights-${today()}.md`, "text/markdown;charset=utf-8", toMarkdown(list));
       status(`Downloaded ${plural(shownCount(list), "highlight", "highlights")} as Markdown.`);
@@ -350,31 +782,40 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  const menu = $("export-menu");
-  const menuBtn = $("export-btn");
-  function toggleMenu(open) {
-    menu.hidden = !open;
-    menuBtn.setAttribute("aria-expanded", String(open));
-    if (open) menu.querySelector("button")?.focus();
+  // The Export and Backup menus: a button that opens a list of choices, each with a line saying what it does.
+  // Choosing closes the menu; arrow keys move through it; Escape or a click elsewhere closes it.
+  const menus = [...document.querySelectorAll(".menu-wrap")].map((wrap) => ({
+    wrap, btn: wrap.querySelector("[aria-haspopup]"), list: wrap.querySelector("[role=menu]"),
+  }));
+  function toggleMenu(m, open) {
+    for (const other of menus) if (other !== m && !other.list.hidden) toggleMenu(other, false);
+    m.list.hidden = !open;
+    m.btn.setAttribute("aria-expanded", String(open));
+    if (open) m.list.querySelector("button:not(:disabled)")?.focus();
   }
-  menuBtn.addEventListener("click", () => toggleMenu(menu.hidden));
-  menu.addEventListener("click", (e) => {
+  for (const m of menus) {
+    m.btn.addEventListener("click", () => toggleMenu(m, m.list.hidden));
+    m.list.addEventListener("click", (e) => { if (e.target.closest("button:not(:disabled)")) toggleMenu(m, false); });
+    m.list.addEventListener("keydown", (e) => {
+      const items = [...m.list.querySelectorAll("button:not(:disabled)")];
+      const i = items.indexOf(document.activeElement);
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+      }
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    const open = menus.find((m) => !m.list.hidden);
+    if (e.key === "Escape" && open) { toggleMenu(open, false); open.btn.focus(); }
+  });
+  document.addEventListener("click", (e) => {
+    for (const m of menus) if (!m.list.hidden && !m.wrap.contains(e.target)) toggleMenu(m, false);
+  });
+  $("export-menu").addEventListener("click", (e) => {
     const kind = e.target.closest("[data-export]")?.dataset.export;
-    if (!kind) return;
-    toggleMenu(false);
-    EXPORTS[kind](forExport(shown()));
+    if (kind) EXPORTS[kind](forExport(shown()));
   });
-  // Arrow keys move through the menu; Escape or a click elsewhere closes it.
-  menu.addEventListener("keydown", (e) => {
-    const items = [...menu.querySelectorAll("button")];
-    const i = items.indexOf(document.activeElement);
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
-    }
-  });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !menu.hidden) { toggleMenu(false); menuBtn.focus(); } });
-  document.addEventListener("click", (e) => { if (!menu.hidden && !e.target.closest(".export")) toggleMenu(false); });
 
   // A backup always has everything, whatever the search shows.
   $("backup").addEventListener("click", async () => {
@@ -382,8 +823,10 @@
     const highlights = Object.fromEntries(Object.entries(all).filter(([k, v]) => k.startsWith(PREFIX) && Array.isArray(v) && v.length));
     const data = { format: FORMAT, version: 1, exported: new Date().toISOString(), highlights };
     if (Object.keys(colorNames).length) data.colors = colorNames;
-    save(`highlights-backup-${today()}.json`, "application/json", JSON.stringify(data, null, 1));
-    status(`Backed up ${plural(total(), "highlight", "highlights")}. Import the file here to restore them.`);
+    if (Object.keys(layout.names).length || Object.keys(layout.works).length || layout.separate.length) data.layout = layout;
+    const name = `mia-reader-backup-${today()}.json`;
+    save(name, "application/json", JSON.stringify(data, null, 1));
+    status(`Saved ${name} to your downloads, with ${plural(total(), "highlight", "highlights")}. To restore them, choose Backup, then Restore from a backup file.`);
   });
 
   $("import-btn").addEventListener("click", () => $("import").click());
@@ -417,11 +860,27 @@
     // Colour names from the backup fill in colours that have no name here; names already set stay.
     const names = { ...readColorNames(data.colors), ...readColorNames(cur[COLOR_NAMES_KEY]) };
     if (JSON.stringify(names) !== JSON.stringify(readColorNames(cur[COLOR_NAMES_KEY]))) write[COLOR_NAMES_KEY] = names;
+    // Names for works and texts, and chapters shown separately, likewise: what is set here stays.
+    const here = readLayout(cur[LAYOUT_KEY]);
+    const theirs = readLayout(data.layout);
+    const merged = {
+      names: { ...theirs.names, ...here.names },
+      works: { ...theirs.works, ...here.works },
+      separate: [...new Set([...here.separate, ...theirs.separate])],
+    };
+    if (JSON.stringify(merged) !== JSON.stringify(here)) write[LAYOUT_KEY] = merged;
     if (Object.keys(write).length) await api.storage.local.set(write);
-    status(`Imported ${plural(added, "highlight", "highlights")}${skipped ? `, ${skipped} ${skipped === 1 ? "was" : "were"} already here` : ""}.`);
+    status(`Restored ${plural(added, "highlight", "highlights")} from the backup file${skipped ? `, ${skipped} ${skipped === 1 ? "was" : "were"} already here` : ""}.`);
   });
 
   /* ---------- Wiring ---------- */
+
+  // In the rename and colour-name dialogs only Save submits, so Enter in the text box saves. The other
+  // buttons close the dialog with their own answer.
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("dialog button[data-close]");
+    if (b) b.closest("dialog").close(b.dataset.close);
+  });
 
   $("search").addEventListener("input", (e) => {
     query = e.target.value;
@@ -429,7 +888,7 @@
   });
   // Highlights made or removed in other tabs, and theme changes, show up here straight away.
   api.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && Object.keys(changes).some((k) => k.startsWith(PREFIX) || k === "theme" || k === COLOR_NAMES_KEY)) load();
+    if (area === "local" && Object.keys(changes).some((k) => k.startsWith(PREFIX) || k === "theme" || k === COLOR_NAMES_KEY || k === LAYOUT_KEY)) load();
   });
   darkQuery.addEventListener("change", load);
   load();

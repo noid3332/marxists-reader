@@ -1,6 +1,8 @@
 // Export formats for the highlights page that need no special software: plain text, formatted text
-// for pasting (HTML), and a Word document (.docx). Each takes the list the page shows:
-// [{ title, url, marks: [{ exact, color, label }] }], where label is the colour's name, or "" if it has none. The .docx is built here, as a small uncompressed ZIP of
+// for pasting (HTML), a Word document (.docx), and RIS for reference managers such as Zotero. Each takes the list the page shows:
+// [{ title, url, marks: [{ exact, color, label, note }] }], where label is the colour's name, or "" if it has
+// none, and note is the highlight's note, if it has one. A chapter of a work also has work (the work's name)
+// and workUrl; chapters of one work come one after another, and the work's name heads them once. The .docx is built here, as a small uncompressed ZIP of
 // WordprocessingML files, so the extension needs no library and no extra permission.
 (() => {
   "use strict";
@@ -8,17 +10,21 @@
   const squash = (s) => String(s).replace(/\s+/g, " ").trim();
   const NOTE = (date) => `Exported from Marxists Internet Archive Reader on ${date}.`;
   // Border colours for quotes in the Word document, matching the light theme's --miar-mark-*-line.
-  const LINES = { yellow: "E6B422", green: "4F9D45", blue: "3B7DD8", pink: "D9577F", purple: "8A63D2" };
+  const LINES = { yellow: "E6B422", green: "4F9D45", orange: "E07B24", pink: "D9577F", purple: "8A63D2" };
 
   /* ---------- Plain text ---------- */
 
   function toText(list, date) {
     const lines = ["Highlights", NOTE(date), ""];
+    let work = null;
     for (const p of list) {
-      lines.push("", p.title, p.url, "");
+      if (p.work && p.work !== work) lines.push("", "", p.work.toUpperCase(), ...(p.author ? [`By ${p.author}`] : []), p.workUrl);
+      work = p.work || null;
+      lines.push("", p.title, ...(!p.work && p.author ? [`By ${p.author}`] : []), p.url, "");
       for (const r of p.marks) {
         lines.push(squash(r.exact));
         if (r.label) lines.push(`[${r.label}]`);
+        if (r.note) lines.push(`Note: ${r.note}`);
         lines.push("");
       }
     }
@@ -32,14 +38,74 @@
 
   function toHtml(list, date) {
     const out = [`<h1>Highlights</h1>`, `<p style="color:#6a6a64">${html(NOTE(date))}</p>`];
+    let work = null;
     for (const p of list) {
-      out.push(`<h2 dir="auto"><a href="${html(p.url)}">${html(p.title)}</a></h2>`);
+      if (p.work && p.work !== work) {
+        out.push(`<h2 dir="auto"><a href="${html(p.workUrl)}">${html(p.work)}</a></h2>`);
+        if (p.author) out.push(`<p dir="auto">By ${html(p.author)}</p>`);
+      }
+      work = p.work || null;
+      const h = p.work ? "h3" : "h2";
+      out.push(`<${h} dir="auto"><a href="${html(p.url)}">${html(p.title)}</a></${h}>`);
+      if (!p.work && p.author) out.push(`<p dir="auto">By ${html(p.author)}</p>`);
       for (const r of p.marks) {
         out.push(`<blockquote dir="auto">${html(squash(r.exact))}</blockquote>`);
         if (r.label) out.push(`<p dir="auto"><em>${html(r.label)}</em></p>`);
+        if (r.note) out.push(`<p dir="auto">${html(r.note).replace(/\n/g, "<br>")}</p>`);
       }
     }
     return out.join("\n");
+  }
+
+  /* ---------- RIS, for Zotero and other reference managers ---------- */
+
+  // One record per text, as a web page (TY ELEC, which Zotero imports as "Web Page"), with the date of the
+  // export as the access date. Each highlight is one N1 line, which Zotero makes a child note. The note is
+  // written as HTML on a single line: Zotero stores a note that contains tags as it is, while for plain
+  // text it decides about line breaks from the lengths of lines elsewhere in the file. Line breaks in a
+  // note become <br>. The chapters of a work make one record for the work, and each note ends with the
+  // chapter it is from. The quote sits in a <p> inside the blockquote, as Zotero's own editor writes it:
+  // Zotero titles a note with its first line, and only breaks the line after block ends such as </p>, so a
+  // bare blockquote ran into the next paragraph ("1,700 monksImportant"). The author is left out: the
+  // extension doesn't store one.
+  // RIS wants authors as "Last, First". A name typed with a comma is taken as already in that form;
+  // otherwise the last word is the surname ("V. I. Lenin" becomes "Lenin, V. I."), and one word stays.
+  function risName(name) {
+    if (name.includes(",")) return name;
+    const i = name.lastIndexOf(" ");
+    return i < 0 ? name : `${name.slice(i + 1)}, ${name.slice(0, i)}`;
+  }
+
+  function toRis(list, date) {
+    const one = (s) => String(s).replace(/[\r\n\u2028\u2029]+/g, " ").trim();
+    const lines = [];
+    const tag = (t, v) => lines.push(`${t}  - ${v}`);
+    const records = [];
+    for (const p of list) {
+      const last = records[records.length - 1];
+      if (p.work && last?.work === p.work) last.pages.push(p);
+      else records.push({ work: p.work || null, title: p.work || p.title, author: p.author || "", url: p.work ? p.workUrl : p.url, pages: [p] });
+    }
+    for (const rec of records) {
+      tag("TY", "ELEC");
+      tag("TI", one(rec.title));
+      if (rec.author) tag("AU", risName(one(rec.author)));
+      tag("T2", "Marxists Internet Archive");
+      tag("UR", one(rec.url));
+      tag("Y2", date);
+      for (const p of rec.pages) {
+        for (const r of p.marks) {
+          let note = `<blockquote><p>${html(squash(r.exact))}</p></blockquote>`;
+          if (r.label) note += `<p><em>${html(r.label)}</em></p>`;
+          if (r.note) note += `<p>${html(r.note.trim()).replace(/\r?\n/g, "<br>")}</p>`;
+          if (rec.work) note += `<p>From: ${html(one(p.title))}</p>`;
+          tag("N1", note);
+        }
+      }
+      tag("ER", "");
+      lines.push("");
+    }
+    return lines.join("\r\n"); // the RIS spec asks for CRLF
   }
 
   /* ---------- Word document ---------- */
@@ -128,15 +194,18 @@
 <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>
 <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="60"/></w:pPr><w:rPr><w:sz w:val="48"/><w:szCs w:val="48"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="400" w:after="40"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="280" w:after="20"/><w:outlineLvl w:val="2"/></w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Source"><w:name w:val="Source"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:after="200"/></w:pPr><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:color w:val="6A6A64"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:pBdr><w:left w:val="single" w:sz="18" w:space="10" w:color="E6B422"/></w:pBdr><w:ind w:left="240"/><w:spacing w:after="220"/></w:pPr></w:style>
 <w:style w:type="paragraph" w:styleId="Label"><w:name w:val="Label"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:ind w:left="240"/><w:spacing w:after="220"/></w:pPr><w:rPr><w:i/><w:iCs/><w:color w:val="6A6A64"/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Note"><w:name w:val="Note"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:ind w:left="240"/><w:spacing w:after="260"/></w:pPr><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style>
 <w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="9B1C1C"/><w:u w:val="single"/></w:rPr></w:style>
 </w:styles>`;
 
   function toDocx(list, date) {
     const links = [];
-    const run = (text, rPr = "") => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ""}<w:t xml:space="preserve">${xml(text)}</w:t></w:r>`;
+    // Line breaks in the text become line breaks in the paragraph (a note can have several lines).
+    const run = (text, rPr = "") => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ""}${String(text).split("\n").map((line) => `<w:t xml:space="preserve">${xml(line)}</w:t>`).join("<w:br/>")}</w:r>`;
     const para = (style, text, { link, border, after } = {}) => {
       const rtl = isRtl(text);
       let inner = run(text, rtl ? "<w:rtl/>" : "");
@@ -153,12 +222,22 @@
     };
 
     const body = [para("Title", "Highlights"), para("Source", NOTE(date))];
+    let work = null;
     for (const p of list) {
-      body.push(para("Heading2", p.title), para("Source", p.url, { link: p.url }));
+      if (p.work && p.work !== work) {
+        body.push(para("Heading2", p.work));
+        if (p.author) body.push(para("Source", `By ${p.author}`));
+        body.push(para("Source", p.workUrl, { link: p.workUrl }));
+      }
+      work = p.work || null;
+      body.push(para(p.work ? "Heading3" : "Heading2", p.title));
+      if (!p.work && p.author) body.push(para("Source", `By ${p.author}`));
+      body.push(para("Source", p.url, { link: p.url }));
       for (const r of p.marks) {
-        // With a colour name under it, the quote keeps close to its label.
-        body.push(para("Quote", squash(r.exact), { border: LINES[r.color] || LINES.yellow, after: r.label ? 40 : undefined }));
-        if (r.label) body.push(para("Label", r.label));
+        // With a colour name or a note under it, the quote keeps close to them.
+        body.push(para("Quote", squash(r.exact), { border: LINES[r.color] || LINES.yellow, after: r.label || r.note ? 40 : undefined }));
+        if (r.label) body.push(para("Label", r.label, { after: r.note ? 40 : undefined }));
+        if (r.note) body.push(para("Note", r.note));
       }
     }
 
@@ -189,5 +268,5 @@ ${body.join("\n")}
     return zip(files, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
   }
 
-  globalThis.MiarExport = { toText, toHtml, toDocx };
+  globalThis.MiarExport = { toText, toHtml, toDocx, toRis };
 })();

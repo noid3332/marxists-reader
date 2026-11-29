@@ -33,7 +33,7 @@
   const COLORS = [
     { id: "yellow", label: "Yellow" },
     { id: "green", label: "Green" },
-    { id: "blue", label: "Blue" },
+    { id: "orange", label: "Orange" },
     { id: "pink", label: "Pink" },
     { id: "purple", label: "Purple" },
   ];
@@ -41,6 +41,8 @@
   const colorOf = (rec) => (COLOR_IDS.includes(rec?.color) ? rec.color : "yellow"); // older highlights have none
   const CAN_MARK = !!(window.CSS?.highlights && typeof Highlight === "function");
   const MARK_CONTEXT = 32; // characters kept on each side, to find the passage again if the page changes
+  const NOTED = "miar-noted"; // a second highlight over highlights that have a note: a dotted underline
+  const NOTE_MAX = 5000; // characters in a note
   const SKIP_TEXT = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TEXTAREA)$/;
 
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
@@ -88,10 +90,16 @@
       .catch(() => {});
   }
 
+  // "Open in text" on the highlights page links to #miar-mark-<id>: the reader comes on for this page (the
+  // saved on/off setting is left alone) and goes to that highlight once it is placed.
+  const LINKED_MARK = /^#miar-mark-([a-z0-9]+)$/i.exec(location.hash)?.[1] || null;
+
   function init() {
     if (!document.body || document.getElementById("miar-host")) return;
-    // Library and index pages stay untouched, apart from a small standby pill.
-    if (!isArticle()) {
+    if (LINKED_MARK && CAN_MARK) settings.enabled = true;
+    // Library and index pages stay untouched, apart from a small standby pill, unless a highlight on
+    // the page was asked for (the reader must have been used here to make it).
+    if (!isArticle() && !LINKED_MARK) {
       buildStandby();
       return;
     }
@@ -114,7 +122,7 @@
     document.addEventListener("click", onClick);
     document.addEventListener("keydown", onKey);
     window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", () => { hidePop(); hideMarkMenu(); });
+    window.addEventListener("resize", () => { hidePop(); hideMarkMenu(); hideNotePop(); });
     darkQuery.addEventListener("change", () => { if (!settings.theme) apply(); });
     onScroll();
   }
@@ -124,6 +132,7 @@
       hidePop();
       closeMenus();
       hideMarkMenu();
+      hideNotePop();
       hideResume();
       return;
     }
@@ -420,7 +429,13 @@
   let pointerDown = false;
   let selTimer = 0;
   let lastPointer = null; // where the pointer was last released, so the menu can open there
-  let lastWritten = null;
+  let markAnchor = null; // { top, bottom, x } in page coordinates: the line the menu sits above, to place it again when it grows
+  let noteTimer = 0; // a note is saved shortly after you stop typing
+  // The last few lists this tab saved, to tell its own saves from other tabs' when storage reports a change.
+  // A note is saved while you type, so the report of one save can arrive after the next save has started.
+  let ownWrites = [];
+  // Chrome gives stored objects back with their keys sorted, so lists are compared with sorted keys.
+  const canonical = (list) => JSON.stringify(list.map((r) => (r && typeof r === "object" ? Object.fromEntries(Object.entries(r).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : r)));
   let colorNames = {}; // names given to colours on the highlights page, e.g. { purple: "Definition" }
 
   const COLOR_NAMES_KEY = "markColors";
@@ -443,6 +458,9 @@
       if (pointerDown) { pointerDown = false; onSelectionChange(); }
     };
     document.addEventListener("pointerup", release, true);
+    document.addEventListener("mousemove", onMarkHover, { passive: true });
+    root.addEventListener("mouseleave", hideNotePop);
+    window.addEventListener("scroll", () => { if (!ui.notePop.hidden || hoverMark) hideNotePop(); }, { passive: true });
     // A selection made or changed with the keyboard shouldn't open the menu at an old pointer position.
     document.addEventListener("keydown", () => { lastPointer = null; }, true);
     document.addEventListener("pointercancel", release, true);
@@ -453,8 +471,9 @@
         colorNames = readColorNames(stored?.[COLOR_NAMES_KEY]);
         labelSwatches();
         const list = Array.isArray(stored?.[key]) ? stored[key] : [];
-        lastWritten = JSON.stringify(list);
+        ownWrites = [canonical(list)];
         placeMarks(list, { refresh: true });
+        goToLinkedMark();
       })
       .catch(() => placeMarks([]));
 
@@ -467,17 +486,28 @@
       }
       if (!changes[key]) return;
       const list = Array.isArray(changes[key].newValue) ? changes[key].newValue : [];
-      if (JSON.stringify(list) === lastWritten) return;
-      lastWritten = JSON.stringify(list);
+      const text = canonical(list);
+      if (ownWrites.includes(text)) return; // this tab's own save coming back
+      ownWrites = [text];
       hideMarkMenu();
       placeMarks(list);
     });
   }
 
+  // Glide to the highlight the address asked for, flash it, and take the id out of the address so a
+  // reload doesn't jump there again.
+  function goToLinkedMark() {
+    if (!LINKED_MARK) return;
+    const m = marks.find((x) => x.rec.id === LINKED_MARK);
+    history.replaceState(history.state, "", location.pathname + location.search);
+    if (!m) return; // not found on the page any more; the text fragment in the link may still find it
+    requestAnimationFrame(() => glideTo(m.range, { at: 0.3, done: () => flash(m.range) }));
+  }
+
   function storeMarks() {
     const key = pageKey("marks");
     const list = [...marks.map((m) => m.rec), ...orphans];
-    lastWritten = JSON.stringify(list);
+    ownWrites = [...ownWrites.slice(-4), canonical(list)];
     Promise.resolve()
       .then(() => (list.length ? api?.storage?.local.set({ [key]: list }) : api?.storage?.local.remove(key)))
       .catch(() => {});
@@ -619,7 +649,7 @@
     }
     marks.sort((a, b) => a.start - b.start);
     paintMarks();
-    if (marks.length || orphans.length) noteMarked();
+    if (marks.length || orphans.length) rememberMarked();
     if (!refresh) return;
     let changed = false;
     const set = (rec, k, v) => {
@@ -657,9 +687,14 @@
       else CSS.highlights.delete(`${MARK}-${id}`);
       if (ranges.length) counts.push(`${id}:${ranges.length}`);
     }
-    // These let the test suite see what was placed, and in which colours.
+    const noted = marks.filter((m) => m.rec.note).map((m) => m.range);
+    if (noted.length) CSS.highlights.set(NOTED, new Highlight(...noted));
+    else CSS.highlights.delete(NOTED);
+    // These let the test suite see what was placed, in which colours, and how many have notes.
     root.dataset.miarMarks = String(marks.length);
     root.dataset.miarMarkColors = counts.join(",");
+    root.dataset.miarNotes = String(noted.length);
+    hideNotePop(); // what it showed may have changed
   }
 
   function makeMark(start, end, color) {
@@ -679,7 +714,7 @@
   }
 
   // A new highlight swallows any it overlaps, so there is never more than one layer of colour.
-  // It takes the colour it was made with.
+  // It takes the colour it was made with, and keeps the notes of the ones it swallowed, in reading order.
   function addMark(start, end, color) {
     const hit = marks.filter((m) => m.start < end && start < m.end);
     for (const m of hit) {
@@ -687,14 +722,18 @@
       end = Math.max(end, m.end);
     }
     marks = marks.filter((m) => !hit.includes(m));
-    marks.push(makeMark(start, end, color));
+    const mark = makeMark(start, end, color);
+    const notes = hit.map((m) => m.rec.note).filter(Boolean);
+    if (notes.length) mark.rec.note = notes.join("\n\n").slice(0, NOTE_MAX);
+    marks.push(mark);
     marks.sort((a, b) => a.start - b.start);
     paintMarks();
     storeMarks();
-    noteMarked();
+    rememberMarked();
+    return mark;
   }
 
-  function noteMarked() {
+  function rememberMarked() {
     if (settings.markedBefore) return;
     settings.markedBefore = true;
     save();
@@ -703,6 +742,15 @@
   function recolorMark(mark, color) {
     if (colorOf(mark.rec) === color) return;
     mark.rec.color = color;
+    paintMarks();
+    storeMarks();
+  }
+
+  function setNote(mark, text) {
+    const note = String(text).trim().slice(0, NOTE_MAX);
+    if ((mark.rec.note || "") === note) return;
+    if (note) mark.rec.note = note;
+    else delete mark.rec.note;
     paintMarks();
     storeMarks();
   }
@@ -759,24 +807,96 @@
     }, 120);
   }
 
-  // A plain click on highlighted text offers to remove it.
+  // The highlight under a point in the window, and the line box of it there, or null.
+  // `only` narrows the search, for example to highlights with a note.
+  function markAt(x, y, only = marks) {
+    if (!only.length) return null;
+    const c = caretAt(x, y);
+    if (!c?.node || c.node.getRootNode() !== document) return null;
+    const inside = (r) => x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1;
+    for (const m of only) {
+      let hit = false;
+      try { hit = m.range.isPointInRange(c.node, c.offset); } catch { /* node outside the document */ }
+      const rect = hit && [...m.range.getClientRects()].find(inside);
+      if (rect) return { mark: m, rect };
+    }
+    return null;
+  }
+
+  // A plain click on highlighted text opens the menu for it: colours, the note, Remove.
   function markClick(e) {
     hideMarkMenu();
     if (!marks.length || e.target.closest?.("a[href]")) return;
     const sel = document.getSelection();
     if (sel && !sel.isCollapsed) return; // the end of a drag, handled by the selection button
-    const c = caretAt(e.clientX, e.clientY);
-    if (!c?.node || c.node.getRootNode() !== document) return;
-    const inside = (r) => e.clientX >= r.left - 1 && e.clientX <= r.right + 1 && e.clientY >= r.top - 1 && e.clientY <= r.bottom + 1;
-    for (const m of marks) {
-      let hit = false;
-      try { hit = m.range.isPointInRange(c.node, c.offset); } catch { /* node outside the document */ }
-      const rect = hit && [...m.range.getClientRects()].find(inside);
-      if (rect) {
-        showMarkMenu({ source: "click", start: m.start, end: m.end, remove: m }, rect, e.clientX);
-        return;
-      }
-    }
+    const hit = markAt(e.clientX, e.clientY);
+    if (hit) showMarkMenu({ source: "click", start: hit.mark.start, end: hit.mark.end, remove: hit.mark }, hit.rect, e.clientX);
+  }
+
+  // While the pointer rests on a highlight with a note, the note shows in a small card under the line,
+  // like a footnote. It stays while the pointer is on the card, so a long note can be scrolled.
+  let hoverMark = null;
+  let hoverTimer = 0;
+  let hoverFrame = 0;
+  let hoverOnPop = false; // the pointer went onto the card, so leaving it must hide it again
+
+  function onMarkHover(e) {
+    if (hoverFrame || !ui) return;
+    const { clientX: x, clientY: y, buttons } = e;
+    const path = e.composedPath();
+    hoverFrame = requestAnimationFrame(() => {
+      hoverFrame = 0;
+      if (path.includes(ui.notePop)) { clearTimeout(hoverTimer); hoverOnPop = true; return; }
+      const noted = marks.filter((m) => m.rec.note);
+      const hit = buttons || !settings.enabled || path.includes(ui.host) ? null : markAt(x, y, noted);
+      const mark = hit?.mark || null;
+      if (mark === hoverMark && !hoverOnPop) return;
+      hoverOnPop = false;
+      hoverMark = mark;
+      clearTimeout(hoverTimer);
+      hoverTimer = mark ? setTimeout(() => showNotePop(mark, hit.rect, x), 250) : setTimeout(hideNotePop, 200);
+    });
+  }
+
+  function showNotePop(mark, rect, x) {
+    // Not while the menu is open on the same highlight, where the note can be edited.
+    if (!ui || !mark.rec.note || !marks.includes(mark) || markState?.remove === mark) return;
+    const pop = ui.notePop;
+    ui.notePopBody.textContent = mark.rec.note;
+    // The colour's name under the note, when the colour has been given one (like "Definition").
+    const color = colorOf(mark.rec);
+    ui.notePopTag.hidden = !colorNames[color];
+    ui.notePopTag.textContent = colorNames[color] || "";
+    ui.notePopTag.style.setProperty("--line", `var(--miar-mark-${color}-line)`);
+    showEl(pop);
+    pop.scrollTop = 0;
+    const w = pop.offsetWidth;
+    const h = pop.offsetHeight;
+    const left = Math.min(Math.max(8, x - w / 2), root.clientWidth - w - 8);
+    const below = rect.bottom + 8 + h < window.innerHeight;
+    pop.style.left = left + window.scrollX + "px";
+    pop.style.top = Math.max(8, below ? rect.bottom + 8 : rect.top - h - 8) + window.scrollY + "px";
+  }
+
+  function hideNotePop() {
+    clearTimeout(hoverTimer);
+    hoverMark = null;
+    if (ui) hideEl(ui.notePop);
+  }
+
+  // Show and hide for the floating menu and the note card: hiding plays a short fall first, like the
+  // toolbar's panels, unless reduced motion is asked for. Showing again cancels a hide still under way.
+  const hideTimers = new WeakMap();
+  function showEl(el) {
+    clearTimeout(hideTimers.get(el));
+    el.classList.remove("leaving");
+    el.hidden = false;
+  }
+  function hideEl(el) {
+    if (el.hidden || el.classList.contains("leaving")) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { el.hidden = true; return; }
+    el.classList.add("leaving");
+    hideTimers.set(el, setTimeout(() => { el.hidden = true; el.classList.remove("leaving"); }, 120));
   }
 
   // With a colour (a swatch): highlight in it, or recolour the highlight the state is on.
@@ -805,7 +925,8 @@
     ui?.host.style.setProperty("--miar-cur-line", `var(--miar-mark-${settings.markColor}-line)`);
   }
 
-  // Swatch names and tooltips. On a highlight, the swatches change its colour; over a selection, they make one.
+  // Swatch names, shown in a label above each dot (data-name, see .sw::after). On a highlight the swatches
+  // change its colour; over a selection, they make one.
   function labelSwatches() {
     if (!ui) return;
     const current = markState?.remove ? colorOf(markState.remove.rec) : settings.markColor;
@@ -816,39 +937,96 @@
       b.classList.toggle("current", isCurrent);
       if (markState?.remove) {
         b.setAttribute("aria-pressed", String(isCurrent));
-        b.setAttribute("aria-label", name);
-        b.title = isCurrent ? name : `Change to ${name}`;
+        b.setAttribute("aria-label", isCurrent ? name : `Change to ${name}`);
       } else {
         b.removeAttribute("aria-pressed");
         b.setAttribute("aria-label", `Highlight in ${name}`);
-        b.title = isCurrent ? `Highlight in ${name} (${MARK_SHORTCUT})` : `Highlight in ${name}`;
       }
+      b.dataset.name = name;
     }
-    showColorName(current);
-  }
-
-  // Once any colour has a name, the menu shows the name of the colour under the pointer (or the current one).
-  function showColorName(id) {
-    if (!ui) return;
-    const named = Object.keys(colorNames).length > 0;
-    ui.markName.hidden = !named;
-    ui.markName.textContent = named ? colorName(id) : "";
   }
 
   // Above `rect` (a line of text), centred on x if given, otherwise on the rect; below it if there's no room above.
+  // On a highlight with a note, the note shows straight away.
   function showMarkMenu(state, rect, x = rect.left + rect.width / 2) {
     if (!ui) return;
+    flushNote();
     markState = state;
+    markAnchor = { top: rect.top + window.scrollY, bottom: rect.bottom + window.scrollY, x: x + window.scrollX };
     labelSwatches();
+    hideNotePop();
     ui.markBtn.hidden = !state.remove;
-    ui.markBtn.title = `Remove highlight (${MARK_SHORTCUT})`;
-    ui.mark.hidden = false;
+    ui.markBtn.title = `Remove the highlight${state.remove?.rec.note ? " and its note" : ""} (${MARK_SHORTCUT})`;
+    const note = state.remove?.rec.note || "";
+    ui.markNoteBtn.title = state.remove ? (note ? "Edit the note" : "Add a note") : "Highlight and add a note";
+    showNoteEditor(false);
+    showEl(ui.mark);
+    placeMarkMenu();
+  }
+
+  function placeMarkMenu() {
+    if (!markAnchor) return;
+    const { top, bottom, x } = markAnchor;
     const w = ui.mark.offsetWidth;
     const h = ui.mark.offsetHeight;
-    const left = Math.min(Math.max(8, x - w / 2), root.clientWidth - w - 8);
-    const top = rect.top - h - 6 >= 8 ? rect.top - h - 6 : rect.bottom + 6;
-    ui.mark.style.left = left + window.scrollX + "px";
-    ui.mark.style.top = top + window.scrollY + "px";
+    const left = Math.min(Math.max(window.scrollX + 8, x - w / 2), window.scrollX + root.clientWidth - w - 8);
+    const above = top - h - 6 >= window.scrollY + 8;
+    ui.mark.style.left = left + "px";
+    ui.mark.style.top = (above ? top - h - 6 : bottom + 6) + "px";
+  }
+
+  function showNoteEditor(open, text = "") {
+    ui.markNote.hidden = !open;
+    ui.mark.classList.toggle("noting", open);
+    ui.markNoteBtn.setAttribute("aria-expanded", String(open));
+    if (open) {
+      ui.markText.value = text;
+      fitNote();
+    }
+  }
+
+  // The note box grows with its text, up to half the window. It has to be visible to be measured.
+  function fitNote() {
+    ui.markText.style.height = "auto";
+    ui.markText.style.height = Math.min(ui.markText.scrollHeight + 2, Math.max(120, window.innerHeight * 0.5)) + "px";
+  }
+
+  // The Note button. Over a selection it highlights first, in the last colour used. The menu then belongs to
+  // that highlight rather than to the selection, so the selection going away doesn't close it.
+  function openNote() {
+    if (!markState) return;
+    let mark = markState.remove;
+    if (!mark) {
+      mark = addMark(markState.start, markState.end, settings.markColor);
+      document.getSelection()?.removeAllRanges();
+    } else if (!ui.markNote.hidden) {
+      ui.markText.focus();
+      return;
+    }
+    if (markState.source === "selection") document.getSelection()?.removeAllRanges();
+    markState = { source: "click", start: mark.start, end: mark.end, remove: mark };
+    labelSwatches();
+    ui.markBtn.hidden = false;
+    ui.markBtn.title = "Remove the highlight and its note";
+    showNoteEditor(true, mark.rec.note || "");
+    fitNote(); // again, now that the box is showing
+    placeMarkMenu();
+    ui.markText.focus();
+    ui.markText.setSelectionRange(ui.markText.value.length, ui.markText.value.length);
+  }
+
+  function onNoteInput() {
+    fitNote();
+    placeMarkMenu();
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(flushNote, 400);
+  }
+
+  // Save what's in the note box now, if it belongs to a highlight.
+  function flushNote() {
+    clearTimeout(noteTimer);
+    if (!ui || ui.markNote.hidden || !markState?.remove) return;
+    if (marks.includes(markState.remove)) setNote(markState.remove, ui.markText.value);
   }
 
   // The toolbar's highlights panel. Until you have highlighted something it explains how; after that it
@@ -860,8 +1038,9 @@
       ui.hintHow.hidden = known;
       ui.hintInfo.hidden = !known;
       ui.hintInfo.setAttribute("aria-expanded", "false");
-      ui.hintCount.hidden = !known;
+      ui.hintNav.hidden = !known;
       const n = marks.length;
+      ui.hintArrows.hidden = !n;
       ui.hintCount.textContent = n ? `${n} ${n === 1 ? "highlight" : "highlights"} on this page` : "None on this page yet";
       ui.hintAll.textContent = known ? "Open all highlights" : "See all highlights, export or back up";
       ui.hint.classList.add("open");
@@ -870,14 +1049,33 @@
     if (settings.markedBefore) { show(); return; }
     Promise.resolve()
       .then(() => api?.storage?.local.get(null))
-      .then((all) => { if (Object.keys(all || {}).some((k) => k.startsWith("marks:"))) noteMarked(); })
+      .then((all) => { if (Object.keys(all || {}).some((k) => k.startsWith("marks:"))) rememberMarked(); })
       .catch(() => {})
       .then(show);
   }
 
+  // The panel's arrows: the next highlight below the reading line (a third of the way down the window),
+  // or the previous one above it, going round at the ends. It glides there and flashes.
+  function jumpToMark(dir) {
+    if (!marks.length) return;
+    const line = window.innerHeight * 0.3;
+    const tops = marks.map((m) => m.range.getBoundingClientRect().top);
+    let i = dir > 0 ? tops.findIndex((t) => t > line + 4) : tops.findLastIndex((t) => t < line - 4);
+    if (i < 0) i = dir > 0 ? 0 : marks.length - 1;
+    const m = marks[i];
+    hideMarkMenu();
+    glideTo(m.range, { at: 0.3, done: () => flash(m.range) });
+    ui.hintCount.textContent = `Highlight ${i + 1} of ${marks.length}`;
+  }
+
   function hideMarkMenu() {
-    if (ui) ui.mark.hidden = true;
+    flushNote();
+    if (ui) {
+      if (ui.mark.contains(ui.shadow.activeElement)) ui.shadow.activeElement.blur();
+      hideEl(ui.mark);
+    }
     markState = null;
+    markAnchor = null;
   }
 
   /* ---------- Resume where you left off ---------- */
@@ -1317,6 +1515,15 @@
     for (const t of document.body.querySelectorAll("table")) {
       if (textWeight(t.textContent) > 800 && !t.closest(".miar-layout")) t.classList.add("miar-layout");
     }
+    // Pictures and graphs on a line of their own (no text beside them in their paragraph) get centred.
+    // Small ones, such as icons and decorations, stay where they are.
+    for (const img of document.body.querySelectorAll("img, svg")) {
+      const box = img.parentElement?.closest("p, div, center, td, th, li, blockquote");
+      if (!box || box.classList.contains("miar-figure") || box.closest(".miar-layout") === box) continue;
+      const w = parseInt(img.getAttribute("width"), 10);
+      if (w && w < 80) continue;
+      if (!box.textContent.trim() && !box.querySelector("table, p, div")) box.classList.add("miar-figure");
+    }
     const total = textWeight(document.body.textContent);
     for (const q of document.body.querySelectorAll("blockquote, .quoteb, .indentb, .quote")) {
       if (textWeight(q.textContent) > total * 0.5) q.classList.add("miar-unquote");
@@ -1469,6 +1676,7 @@
       <div class="progress"></div>
       <div class="marker" aria-hidden="true"></div>
       <nav class="panel toc" aria-label="Contents"></nav>
+      <div class="note-pop" hidden role="tooltip"><div class="note-pop-body" dir="auto"></div><div class="note-pop-tag" hidden></div></div>
       <div class="pop" hidden role="dialog" aria-label="Footnote">
         <div class="pop-body"></div>
         <button class="goto" type="button">Go to note</button>
@@ -1478,7 +1686,13 @@
           <p class="hint-title">Highlights</p>
           <button type="button" class="hint-info" aria-expanded="false" aria-controls="hint-how" title="How to highlight" aria-label="How to highlight"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 7.2v4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="4.9" r="0.95" fill="currentColor"/></svg></button>
         </div>
-        <p class="hint-count muted"></p>
+        <div class="hint-nav">
+          <p class="hint-count muted" aria-live="polite"></p>
+          <div class="hint-arrows">
+            <button type="button" class="hint-prev" title="Previous highlight" aria-label="Previous highlight"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 10l4.5-4.5 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+            <button type="button" class="hint-next" title="Next highlight" aria-label="Next highlight"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5 4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          </div>
+        </div>
         <div class="hint-how" id="hint-how">
           <p>Select text on the page, then pick a colour, or press <kbd>${MARK_SHORTCUT}</kbd> to use the last colour you picked.</p>
           <p class="muted">Click a highlight to change its colour or remove it. You can name the colours on the highlights page. Highlights are saved in this browser and come back when you return to the page.</p>
@@ -1492,12 +1706,23 @@
         </button>
         <button type="button" class="resume-close" title="Dismiss" aria-label="Dismiss">×</button>
       </div>
-      <div class="mark" hidden role="toolbar" aria-label="Highlight">
-        <div class="swatches">
-          ${COLORS.map((c) => `<button type="button" class="sw" data-color="${c.id}"><span class="sw-dot" style="background:var(--miar-mark-${c.id}-line)" aria-hidden="true"></span></button>`).join("")}
+      <div class="mark" hidden>
+        <div class="mark-row" role="toolbar" aria-label="Highlight">
+          <div class="swatches">
+            ${COLORS.map((c) => `<button type="button" class="sw" data-color="${c.id}"><span class="sw-dot" style="--fill:var(--miar-mark-${c.id});--line:var(--miar-mark-${c.id}-line)" aria-hidden="true"></span></button>`).join("")}
+          </div>
+          <span class="divider" aria-hidden="true"></span>
+          <button type="button" class="mark-note-btn" aria-expanded="false" aria-controls="mark-note"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h10v8l-3 3H3z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M5.5 6h5M5.5 8.5h3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg><span class="mark-note-label">Note</span></button>
+          <button type="button" class="mark-btn" aria-keyshortcuts="Alt+M"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11M6.5 4.5V3h3v1.5M4 4.5l.7 8.5h6.6l.7-8.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="mark-label">Remove</span></button>
         </div>
-        <span class="mark-name" hidden></span>
-        <button type="button" class="mark-btn" aria-keyshortcuts="Alt+M"><span class="mark-label">Remove</span></button>
+        <div class="mark-note" id="mark-note" hidden>
+          <textarea class="mark-text" maxlength="${NOTE_MAX}" rows="3" dir="auto" placeholder="Write a note" aria-label="Note on this highlight"></textarea>
+          <div class="mark-note-foot">
+            <button type="button" class="mark-delete-note">Delete note</button>
+            <span class="muted">Saved as you type</span>
+            <button type="button" class="mark-done">Done</button>
+          </div>
+        </div>
       </div>
       <div class="bar" role="toolbar" aria-label="Reading settings">
         <button type="button" class="collapse" data-act="collapse" aria-expanded="true">
@@ -1542,6 +1767,7 @@
     const $ = (sel) => shadow.querySelector(sel);
     const els = {
       host,
+      shadow,
       bar: $(".bar"),
       toc: $(".toc"),
       tocBtn: $('[data-act="toc"]'),
@@ -1551,13 +1777,21 @@
       mark: $(".mark"),
       markBtn: $(".mark-btn"),
       markLabel: $(".mark-label"),
-      markName: $(".mark-name"),
+      markNoteBtn: $(".mark-note-btn"),
+      markNoteLabel: $(".mark-note-label"),
+      notePop: $(".note-pop"),
+      notePopBody: $(".note-pop-body"),
+      notePopTag: $(".note-pop-tag"),
+      markNote: $(".mark-note"),
+      markText: $(".mark-text"),
       swatches: [...shadow.querySelectorAll(".sw")],
       markToolBtn: $('[data-act="mark"]'),
       hint: $(".hint"),
       hintInfo: $(".hint-info"),
       hintHow: $(".hint-how"),
       hintCount: $(".hint-count"),
+      hintNav: $(".hint-nav"),
+      hintArrows: $(".hint-arrows"),
       hintAll: $(".hint-all"),
       resume: $(".resume"),
       resumeText: $(".resume-text"),
@@ -1640,17 +1874,22 @@
       els.sizeInput.value = els.sizeInput.value.replace(/\D/g, "");
     });
 
-    // Keep the selection when the button is pressed, so there is still something to highlight.
-    els.mark.addEventListener("mousedown", (e) => e.preventDefault());
+    // Keep the selection when a button is pressed, so there is still something to highlight.
+    // The note box is the exception: it has to take the focus.
+    els.mark.addEventListener("mousedown", (e) => { if (e.target !== els.markText) e.preventDefault(); });
+    els.markNoteBtn.addEventListener("click", openNote);
+    els.markText.addEventListener("input", onNoteInput);
+    els.markText.addEventListener("blur", flushNote);
+    els.markText.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); hideMarkMenu(); }
+    });
+    $(".mark-done").addEventListener("click", hideMarkMenu);
+    // Emptying the box deletes the note when the menu closes; the highlight stays.
+    $(".mark-delete-note").addEventListener("click", () => { els.markText.value = ""; hideMarkMenu(); });
     els.markBtn.addEventListener("click", () => { if (markState) actOnMark(markState); });
     for (const b of els.swatches) {
       b.addEventListener("click", () => { if (markState) actOnMark(markState, b.dataset.color); });
-      b.addEventListener("pointerenter", () => showColorName(b.dataset.color));
-      b.addEventListener("focus", () => showColorName(b.dataset.color));
     }
-    const backToCurrent = () => showColorName(markState?.remove ? colorOf(markState.remove.rec) : settings.markColor);
-    els.mark.addEventListener("pointerleave", backToCurrent);
-    els.mark.addEventListener("focusout", backToCurrent);
     els.markToolBtn?.addEventListener("mousedown", (e) => e.preventDefault());
     $(".resume-go").addEventListener("click", resume);
     // The background script opens the page: a content script can't open extension pages itself.
@@ -1659,6 +1898,8 @@
       Promise.resolve().then(() => api?.runtime?.sendMessage({ type: "open-highlights" })).catch(() => {});
     });
     $(".resume-close").addEventListener("click", hideResume);
+    $(".hint-prev").addEventListener("click", () => jumpToMark(-1));
+    $(".hint-next").addEventListener("click", () => jumpToMark(1));
     els.hintInfo.addEventListener("click", () => {
       const open = els.hintHow.hidden;
       els.hintHow.hidden = !open;
@@ -1902,32 +2143,94 @@
     .hint .hint-info { width: 26px; height: 26px; padding: 0; margin: -4px -6px -4px 0; color: var(--miar-muted); }
     .hint .hint-info[aria-expanded="true"] { color: var(--miar-fg); background: var(--miar-rule); }
     .hint-how { margin: 4px 0 6px; padding-top: 6px; border-top: 1px solid var(--miar-rule); }
-    .hint-count[hidden] + .hint-how { margin-top: 0; padding-top: 0; border-top: 0; }
+    .hint-nav[hidden] + .hint-how { margin-top: 0; padding-top: 0; border-top: 0; }
+    .hint-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 4px; }
+    .hint-nav .hint-count { margin: 0; }
+    .hint-arrows { display: flex; gap: 2px; margin-right: -6px; }
+    .hint .hint-arrows button { width: 30px; height: 30px; padding: 0; }
     .hint kbd {
       font: 12px/1 system-ui, -apple-system, sans-serif; padding: 2px 5px; border-radius: 4px;
       border: 1px solid var(--miar-rule); background: var(--miar-bg);
     }
 
     /* Floating menu over a selection or a clicked highlight: colour swatches, and Remove on a highlight. */
+    /* Built like the toolbar: a pill (a 12px card while writing a note), pill buttons with a grey pill on
+       hover, groups split by a divider, and the same short rise when it opens and fall when it closes. */
     .mark {
       position: absolute; z-index: 2147483647; padding: 3px; box-sizing: border-box;
       background: var(--miar-panel); border: 1px solid var(--miar-rule); border-radius: 999px;
-      box-shadow: 0 4px 18px rgb(0 0 0 / 0.14);
+      box-shadow: 0 4px 18px rgb(0 0 0 / 0.12);
       font: 13px/1 system-ui, -apple-system, sans-serif;
-      animation: rise 0.12s ease-out;
+      animation: rise 0.14s ease-out;
     }
-    .mark { display: flex; align-items: center; gap: 2px; }
+    .mark-row { display: flex; align-items: center; gap: 2px; }
+    .mark-row .divider { margin: 0 3px; }
     .swatches { display: flex; align-items: center; }
-    .mark .sw { width: 30px; height: 30px; padding: 0; }
+    .mark .sw { position: relative; width: 30px; height: 30px; padding: 0; }
+    /* Each dot is filled with the highlight's own colour (translucent, as on the page), with a hairline ring
+       in the stronger shade so the pale ones still show against the menu. */
     .sw-dot {
-      width: 16px; height: 16px; border-radius: 50%; box-sizing: border-box;
-      box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.15);
+      width: 17px; height: 17px; border-radius: 50%; box-sizing: border-box;
+      background: var(--fill); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 65%, transparent);
+      transition: transform 0.12s ease;
     }
     /* The colour Alt+M uses, or the colour of the highlight being changed: a ring around the dot. */
-    .sw.current .sw-dot { box-shadow: 0 0 0 2px var(--miar-panel), 0 0 0 3.5px var(--miar-fg); }
-    .mark-name { padding: 0 6px 0 4px; color: var(--miar-muted); white-space: nowrap; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; }
-    .mark .mark-btn { height: 30px; padding: 0 12px; border-left: 1px solid var(--miar-rule); border-radius: 0 999px 999px 0; }
+    .sw.current .sw-dot {
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 65%, transparent), 0 0 0 2px var(--miar-panel), 0 0 0 3px var(--miar-fg);
+    }
+    /* No grey behind a dot on hover (it dulls the translucent colour); the dot grows a little instead. */
+    .mark .sw:hover, .mark .sw:focus-visible { background: none; }
+    .sw:hover .sw-dot, .sw:focus-visible .sw-dot { transform: scale(1.15); }
+    /* The colour's name in a small label just above the dot under the pointer (or with keyboard focus). */
+    .sw::after {
+      content: attr(data-name); position: absolute; bottom: calc(100% + 7px); left: 50%;
+      transform: translate(-50%, 3px);
+      padding: 4px 8px; border-radius: 999px; background: var(--miar-fg); color: var(--miar-panel);
+      font: 500 12px/1.2 system-ui, -apple-system, sans-serif; white-space: nowrap;
+      pointer-events: none; opacity: 0; transition: opacity 0.12s ease, transform 0.12s ease;
+    }
+    .sw:hover::after, .sw:focus-visible::after { opacity: 1; transform: translate(-50%, 0); }
+    .mark .mark-note-btn, .mark .mark-btn { height: 30px; gap: 6px; padding: 0 11px; }
+    .mark .mark-note-btn { padding-left: 9px; }
+    /* While writing a note: the pill becomes a card, Note steps aside, Remove highlight moves to the end. */
+    .mark.noting { border-radius: 12px; width: min(21rem, calc(100vw - 16px)); }
+    .mark.noting .mark-note-btn, .mark.noting .mark-row .divider { display: none; }
+    .mark.noting .mark-btn { margin-left: auto; color: var(--miar-muted); }
+    .mark-note { padding: 4px 3px 0; animation: unfold 0.16s ease-out; }
+    .mark-text {
+      display: block; width: 100%; box-sizing: border-box; min-height: 64px; max-height: 50vh; resize: none;
+      margin: 0; padding: 8px 10px; border: 1px solid var(--miar-rule); border-radius: 8px;
+      background: var(--miar-bg); color: var(--miar-fg); font: 14px/1.45 system-ui, -apple-system, sans-serif;
+    }
+    .mark-text:focus { outline: 2px solid var(--miar-link); outline-offset: -1px; }
+    .mark-text::placeholder { color: var(--miar-muted); }
+    .mark-note-foot { display: flex; align-items: center; gap: 2px; padding: 4px 0 0; font-size: 12px; }
+    .mark-note-foot .muted { margin: 0 6px 0 auto; color: var(--miar-muted); }
+    .mark-note-foot button { height: 28px; padding: 0 11px; }
+    .mark-note-foot .mark-done { font-weight: 600; }
+    .mark-note-foot .mark-delete-note { color: var(--miar-muted); }
+
+    /* A highlight's note, shown while the pointer is over the highlight. Styled like the footnote popover. */
+    .note-pop {
+      position: absolute; z-index: 2147483646; box-sizing: border-box;
+      width: max-content; max-width: min(24rem, calc(100vw - 16px)); max-height: 40vh; overflow: auto;
+      padding: 10px 14px; background: var(--miar-panel); color: var(--miar-fg);
+      border: 1px solid var(--miar-rule); border-radius: 10px; box-shadow: 0 8px 28px rgb(0 0 0 / 0.18);
+      font: 15.5px/1.5 var(--miar-serif); overflow-wrap: anywhere;
+      animation: rise 0.14s ease-out;
+    }
+    .note-pop-body { white-space: pre-wrap; }
+    .note-pop-tag {
+      display: flex; align-items: center; gap: 6px; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--miar-rule);
+      font: 12.5px/1.3 system-ui, -apple-system, sans-serif; color: var(--miar-muted);
+    }
+    .note-pop-tag::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+    /* Closing: the menu and the note card fade and drop back the way they came (see hideEl). */
+    .leaving { animation: fall 0.12s ease-in forwards !important; pointer-events: none; }
+    .hint-how:not([hidden]) { animation: unfold 0.16s ease-out; }
     @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+    @keyframes fall { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(4px); } }
+    @keyframes unfold { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
 
     @keyframes fade-in { from { opacity: 0; transform: translateX(4px); } to { opacity: 1; transform: none; } }
     @media (prefers-reduced-motion: reduce) {
