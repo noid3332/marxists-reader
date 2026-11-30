@@ -26,7 +26,7 @@ My hope is to make it more convenient for everyone to read the MIA and thus prom
 
 ## Install
 
-- **Chrome:** install "Marxists Internet Archive Reader" from the Chrome Web Store. It updates by itself. Other browsers that can install from the Chrome Web Store, such as Brave or Edge, should work the same way, but haven't been tested.
+- **Chrome:** install [Marxists Internet Archive Reader](https://chromewebstore.google.com/detail/marxists-internet-archive/dcmkmcgdkkkhbgbocbbiahokpgkcijbg) from the Chrome Web Store. It updates by itself. Other browsers that can install from the Chrome Web Store, such as Brave or Edge, should work the same way, but haven't been tested.
 - **Firefox:** not in Firefox's add-on store yet. To try it, open `about:debugging#/runtime/this-firefox`, click "Load Temporary Add-on" and choose `extension/manifest.json`. Firefox removes temporary add-ons when it restarts.
 
 To run your own copy of the code in Chrome instead: open `chrome://extensions`, turn on Developer mode, click "Load unpacked" and choose the `extension` folder. Turn off the store version first, since both would run on marxists.org at once.
